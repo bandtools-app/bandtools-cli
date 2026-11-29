@@ -17,6 +17,8 @@ bt newsletters archive newsletter123
 bt newsletters unarchive newsletter123
 bt newsletters pin newsletter123
 bt newsletters unpin newsletter123
+bt media-library list --type image --tag press
+bt media-library storage
 bt webhooks list
 bt webhooks create --data '{"name":"Production sync","url":"https://hooks.example.com/bandtools","event_types":["newsletter.sent"]}'
 bt account get
@@ -101,8 +103,9 @@ unwrapped object and wraps it automatically.
 Newsletter creation accepts `scheduled_for` when the account has the
 scheduling feature. The time must be in the future, on a whole hour, and within
 32 days. Attachment references in `message` must use the opaque id returned by
-the attachment upload command; native Action Text or Trix payloads are
-rejected.
+the attachment upload command or a ready media item. The API accepts neutral
+`<attachment id="att_…"></attachment>` references and stores and returns
+`<h1>` headings as `<h2>`.
 
 When updating a shared newsletter draft as a collaborator, include the
 `lock_version` returned by `newsletters get`. Owners may omit it:
@@ -119,6 +122,57 @@ extension. Uploads allow up to 120 seconds by default.
 ```sh
 bt newsletters attachments upload --file track.bin --content-type audio/mp4
 ```
+
+## Sending and Moderation
+
+`bt newsletters send` submits a newsletter for assessment. Use
+`bt newsletters get` to read `moderation_status` and `held_reason`. The
+`newsletter.sent` webhook fires on approval for an initial send.
+`bt account get` reports `sending_paused` and `sending_paused_since`.
+
+API errors on stderr include the machine-readable code when available. For
+example, creating a subscriber can return `sending_paused` or
+`confirmation_limit_reached` when a confirmation email is required.
+
+## Media Library
+
+The media library is available on every plan. Uploads share the same
+allowlist, 20 MiB file limit, and plan storage allowance as newsletter
+attachments. JSON enrolment reuses an existing owned attachment’s reservation.
+
+```sh
+bt media-library list --status active --type image --sort name_asc --tag live --tag press
+bt media-library tags
+bt media-library storage
+bt media-library upload --file poster.jpg --tag press --mode batch
+bt media-library enrol --data '{"attachment_id":"att_123","tags":["press"]}'
+bt media-library get med_123
+bt media-library update-tags med_123 --data '{"tags":["press"],"lock_version":2}'
+```
+
+Repeat `--tag` to match all selected tags when listing. Unknown tags appear in
+`meta.pagination.unknown_tags` in JSON output. Replacing tags requires the
+current `lock_version`. Use an empty array to clear the tags.
+
+Batch uploads return an item to poll. Use `media-library get` with its ID
+until its state is `ready` or `failed`. A 503 with a `Location` is printed with
+that header and any `Retry-After` value. Wait and poll the item at that location
+before resubmitting the file.
+
+`download-url` returns the original’s storage URL in `data.url`. Fetch it
+separately without the BandTools bearer token. Private storage URLs expire
+after five minutes.
+
+```sh
+bt --json media-library download-url med_123
+bt media-library remove med_123
+bt media-library restore med_123
+```
+
+Removing an item retains the file and its tags. To request permanent deletion
+of an eligible removed item, run `bt media-library purge med_123`, then poll
+its returned operation ID with `bt media-library deletion mpr_123` until it
+completes.
 
 ## Output
 

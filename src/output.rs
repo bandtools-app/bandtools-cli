@@ -400,7 +400,11 @@ fn array_columns(items: &[Value]) -> Vec<String> {
         "email_address",
         "subject",
         "name",
+        "filename",
         "status",
+        "state",
+        "media_type",
+        "byte_size",
         "confirmed",
         "source",
         "created_at",
@@ -472,6 +476,19 @@ fn footer_lines(value: &Value) -> Vec<Spans<'static>> {
             Span::styled(total, Style::default().fg(Color::LightGreen)),
             Span::raw(" total"),
         ]));
+        if let Some(tags) = pagination.get("unknown_tags").and_then(Value::as_array)
+            && !tags.is_empty()
+        {
+            lines.push(Spans::from(vec![
+                Span::styled("unknown tags: ", Style::default().fg(Color::Yellow)),
+                Span::raw(
+                    tags.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+            ]));
+        }
     }
 
     if let Some(location) = value.get("location").and_then(Value::as_str) {
@@ -771,6 +788,32 @@ mod tests {
         assert!(rendered.contains("fan@example.com"));
         assert!(rendered.contains("req_test"));
         assert!(rendered.contains("page 1 of 1, 1 total"));
+    }
+
+    #[test]
+    fn renders_media_filenames_and_unknown_tags() {
+        let value = json!({
+            "data": [{
+                "id": "med_1",
+                "filename": "press.jpg",
+                "attachment_id": "att_1",
+                "byte_size": 13,
+                "can_purge": false,
+                "content_type": "image/jpeg",
+                "created_at": "2026-11-29T12:00:00Z",
+                "delivery_state": "private",
+                "media_type": "image",
+                "state": "ready"
+            }],
+            "meta": {
+                "pagination": { "page": 1, "total": 1, "total_pages": 1, "unknown_tags": ["live"] }
+            }
+        });
+
+        let rendered = OutputFormat::Plain.render(&value).unwrap();
+
+        assert!(rendered.contains("press.jpg"));
+        assert!(rendered.contains("unknown tags: live"));
     }
 
     #[test]

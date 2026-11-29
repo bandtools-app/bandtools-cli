@@ -61,6 +61,8 @@ pub enum Command {
     Account(AccountCommand),
     #[command(about = "Manage newsletters")]
     Newsletters(NewslettersCommand),
+    #[command(about = "Manage reusable newsletter media")]
+    MediaLibrary(MediaLibraryCommand),
     #[command(
         name = "shared-newsletters",
         about = "List newsletters shared with you"
@@ -434,6 +436,7 @@ pub enum NewslettersSubcommand {
     Unarchive(IdArg),
     Duplicate(IdArg),
     Preview(IdArg),
+    #[command(about = "Submit a newsletter for assessment and delivery on approval")]
     Send(IdArg),
     #[command(name = "send-to-new-subscribers")]
     SendToNewSubscribers(IdArg),
@@ -549,6 +552,99 @@ pub struct AttachmentUploadArgs {
         help = "Override the inferred content type"
     )]
     pub content_type: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct MediaLibraryCommand {
+    #[command(subcommand)]
+    pub command: MediaLibrarySubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MediaLibrarySubcommand {
+    #[command(about = "List active or removed media items")]
+    List(MediaListArgs),
+    #[command(about = "Get or poll a media item")]
+    Get(IdArg),
+    #[command(about = "Upload a file to the media library")]
+    Upload(MediaUploadArgs),
+    #[command(about = "Enrol an owned newsletter attachment")]
+    Enrol(JsonBodyArgs),
+    #[command(about = "List tags and their item counts")]
+    Tags,
+    #[command(about = "Show the account's storage allowance and usage")]
+    Storage,
+    #[command(about = "Replace tags using the item's current lock version")]
+    UpdateTags(UpdateByIdArgs),
+    #[command(about = "Move a media item to Removed")]
+    Remove(IdArg),
+    #[command(about = "Get the original's storage URL")]
+    DownloadUrl(IdArg),
+    #[command(about = "Restore a removed media item")]
+    Restore(IdArg),
+    #[command(about = "Request permanent deletion of an eligible removed item")]
+    Purge(IdArg),
+    #[command(about = "Get or poll a permanent deletion operation")]
+    Deletion(IdArg),
+}
+
+#[derive(Debug, Args)]
+pub struct MediaListArgs {
+    #[command(flatten)]
+    pub page: PageArgs,
+    #[arg(long, value_enum)]
+    pub status: Option<MediaStatus>,
+    #[arg(long = "type", value_enum)]
+    pub media_type: Option<MediaType>,
+    #[arg(long, value_enum)]
+    pub sort: Option<MediaSort>,
+    #[arg(
+        long = "tag",
+        help = "Match this tag (repeat to require multiple tags)"
+    )]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, ValueEnum, Clone)]
+pub enum MediaStatus {
+    Active,
+    Removed,
+}
+
+#[derive(Debug, ValueEnum, Clone)]
+pub enum MediaType {
+    All,
+    Image,
+    Audio,
+    Video,
+    Document,
+}
+
+#[derive(Debug, ValueEnum, Clone)]
+#[value(rename_all = "snake_case")]
+pub enum MediaSort {
+    CreatedAsc,
+    CreatedDesc,
+    NameAsc,
+    NameDesc,
+    SizeAsc,
+    SizeDesc,
+}
+
+#[derive(Debug, Args)]
+pub struct MediaUploadArgs {
+    #[command(flatten)]
+    pub upload: AttachmentUploadArgs,
+    #[arg(long = "tag", help = "Add a tag (repeat to add multiple tags)")]
+    pub tags: Vec<String>,
+    #[arg(long, value_enum, help = "Choose inline or queued completion")]
+    pub mode: Option<MediaUploadMode>,
+}
+
+#[derive(Debug, ValueEnum, Clone)]
+pub enum MediaUploadMode {
+    Inline,
+    Batch,
 }
 
 #[derive(Debug, Args)]

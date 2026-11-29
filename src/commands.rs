@@ -53,6 +53,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 Command::Subscribers(command) => subscribers(&client, format, command),
                 Command::Account(command) => account(&client, format, command),
                 Command::Newsletters(command) => newsletters(&client, format, command),
+                Command::MediaLibrary(command) => media_library(&client, format, command),
                 Command::SharedNewsletters(command) => shared_newsletters(&client, format, command),
                 Command::AutomaticNewsletters(command) => {
                     automatic_newsletters(&client, format, command)
@@ -573,6 +574,90 @@ fn newsletters(
     }
 }
 
+fn media_library(
+    client: &ApiClient,
+    format: OutputFormat,
+    command: MediaLibraryCommand,
+) -> Result<()> {
+    const ROOT: &str = "/media-library";
+
+    match command.command {
+        MediaLibrarySubcommand::List(args) => {
+            let mut query = page_query(args.page);
+            query.push_opt("status", args.status.as_ref().map(value_enum_string));
+            query.push_opt("type", args.media_type.as_ref().map(value_enum_string));
+            query.push_opt("sort", args.sort.as_ref().map(value_enum_string));
+            for tag in args.tags {
+                query.push("tags[]", tag);
+            }
+            print_response(client, format, Method::GET, ROOT, query, Body::Empty)
+        }
+        MediaLibrarySubcommand::Get(args) => get_by_id(client, format, ROOT, &args.id),
+        MediaLibrarySubcommand::Upload(args) => {
+            let mut fields = QueryParams::default();
+            fields.push_opt("mode", args.mode.as_ref().map(value_enum_string));
+            for tag in args.tags {
+                fields.push("tags[]", tag);
+            }
+            let response = client.multipart_post_file_with_fields(
+                ROOT,
+                "file",
+                args.upload.file,
+                args.upload.content_type.as_deref(),
+                fields,
+            )?;
+            print_value(format, &response_json(response))
+        }
+        MediaLibrarySubcommand::Enrol(args) => {
+            let body = json_from_data(args.data, args.data_file)?;
+            let response = client.enrol_upload(ROOT, &body)?;
+            print_value(format, &response_json(response))
+        }
+        MediaLibrarySubcommand::Tags => print_response(
+            client,
+            format,
+            Method::GET,
+            "/media-library/tags",
+            QueryParams::default(),
+            Body::Empty,
+        ),
+        MediaLibrarySubcommand::Storage => print_response(
+            client,
+            format,
+            Method::GET,
+            "/media-library/storage",
+            QueryParams::default(),
+            Body::Empty,
+        ),
+        MediaLibrarySubcommand::UpdateTags(args) => {
+            let body = json_from_data(args.body.data, args.body.data_file)?;
+            print_response(
+                client,
+                format,
+                Method::PATCH,
+                &format!("{ROOT}/{}", segment(&args.id)),
+                QueryParams::default(),
+                Body::Json(&body),
+            )
+        }
+        MediaLibrarySubcommand::Remove(args) => delete_by_id(client, format, ROOT, &args.id),
+        MediaLibrarySubcommand::DownloadUrl(args) => {
+            let location =
+                client.redirect_location(&format!("{ROOT}/{}/download", segment(&args.id)))?;
+            print_value(format, &json!({ "data": { "url": location } }))
+        }
+        MediaLibrarySubcommand::Restore(args) => {
+            action_by_id(client, format, ROOT, &args.id, "restore")
+        }
+        MediaLibrarySubcommand::Purge(args) => {
+            action_by_id(client, format, ROOT, &args.id, "purge")
+        }
+        MediaLibrarySubcommand::Deletion(args) => {
+            get_by_id(client, format, "/media-library/deletions", &args.id)
+        }
+    }
+}
+
 fn collaborators(
     client: &ApiClient,
     format: OutputFormat,
@@ -908,7 +993,12 @@ fn wrap_body(key: &str, value: Value) -> Value {
 }
 
 fn segment(raw: &str) -> String {
-    percent_encoding::utf8_percent_encode(raw, percent_encoding::NON_ALPHANUMERIC).to_string()
+    const ENCODE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(raw, ENCODE).to_string()
 }
 
 #[allow(dead_code)]
@@ -937,6 +1027,8 @@ mod tests {
     #[test]
     fn encodes_path_segments() {
         assert_eq!(segment("tour announcement"), "tour%20announcement");
+        assert_eq!(segment("med_1"), "med_1");
+        assert_eq!(segment("one/two?"), "one%2Ftwo%3F");
     }
 
     #[test]

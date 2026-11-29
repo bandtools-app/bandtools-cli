@@ -3,9 +3,288 @@ use predicates::prelude::*;
 use serde_json::json;
 use std::fs;
 use wiremock::{
-    Mock, MockServer, ResponseTemplate,
+    Mock, MockServer, Request, ResponseTemplate,
     matchers::{body_json, body_string_contains, header, method, path, query_param},
 };
+
+fn media_command(server: &MockServer) -> Command {
+    let mut command = Command::cargo_bin("bt").unwrap();
+    command.args([
+        "--api-url",
+        &server.uri(),
+        "--api-token",
+        "token",
+        "--compact-json",
+        "media-library",
+    ]);
+    command
+}
+
+#[tokio::test]
+async fn media_list_encodes_repeated_tags_and_preserves_pagination_metadata() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/media-library"))
+        .and(header("authorization", "Bearer token"))
+        .and(query_param("page", "2"))
+        .and(query_param("per_page", "5"))
+        .and(query_param("status", "removed"))
+        .and(query_param("type", "video"))
+        .and(query_param("sort", "size_desc"))
+        .and(|request: &Request| {
+            let tags: Vec<_> = request
+                .url
+                .query_pairs()
+                .filter(|(name, _)| name == "tags[]")
+                .map(|(_, value)| value)
+                .collect();
+            tags == ["live", "press & radio"]
+        })
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [],
+            "meta": { "pagination": { "unknown_tags": ["press & radio"] } }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    media_command(&server)
+        .args([
+            "list",
+            "--page",
+            "2",
+            "--per-page",
+            "5",
+            "--status",
+            "removed",
+            "--type",
+            "video",
+            "--sort",
+            "size_desc",
+            "--tag",
+            "live",
+            "--tag",
+            "press & radio",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            r#""unknown_tags":["press & radio"]"#,
+        ));
+}
+
+#[tokio::test]
+async fn media_upload_sends_multipart_tags_and_outputs_polling_location() {
+    let server = MockServer::start().await;
+    let location = format!("{}/media-library/med_1", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/media-library"))
+        .and(header("authorization", "Bearer token"))
+        .and(body_string_contains(r#"name="file"; filename="track.bin""#))
+        .and(body_string_contains("Content-Type: audio/mp4\r\n\r\naudio"))
+        .and(body_string_contains("name=\"mode\"\r\n\r\nbatch"))
+        .and(body_string_contains("name=\"tags[]\"\r\n\r\nlive"))
+        .and(body_string_contains("name=\"tags[]\"\r\n\r\npress"))
+        .respond_with(
+            ResponseTemplate::new(202)
+                .insert_header("location", location.as_str())
+                .set_body_json(json!({ "data": { "id": "med_1", "state": "processing" } })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let directory = tempfile::tempdir().unwrap();
+    let upload = directory.path().join("track.bin");
+    fs::write(&upload, "audio").unwrap();
+    media_command(&server)
+        .args(["upload", "--file"])
+        .arg(upload)
+        .args([
+            "--content-type",
+            "audio/mp4",
+            "--mode",
+            "batch",
+            "--tag",
+            "live",
+            "--tag",
+            "press",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(location))
+        .stdout(predicate::str::contains(r#""state":"processing""#));
+}
+
+#[tokio::test]
+async fn media_enrolment_sends_json_and_preserves_recovery_headers_on_error() {
+    let server = MockServer::start().await;
+    let location = format!("{}/media-library/med_1", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/media-library"))
+        .and(header("authorization", "Bearer token"))
+        .and(body_json(
+            json!({ "attachment_id": "att_1", "tags": ["press"], "mode": "batch" }),
+        ))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header("location", location.as_str())
+                .insert_header("retry-after", "5")
+                .set_body_json(json!({
+                    "error": { "code": "storage_unavailable", "message": "Retry later" }
+                })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("attachment.json");
+    fs::write(
+        &input,
+        r#"{"attachment_id":"att_1","tags":["press"],"mode":"batch"}"#,
+    )
+    .unwrap();
+    media_command(&server)
+        .args(["enrol", "--data-file"])
+        .arg(input)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "503 Service Unavailable (storage_unavailable): Retry later",
+        ))
+        .stderr(predicate::str::contains(format!("Location: {location}")))
+        .stderr(predicate::str::contains("Retry-After: 5"));
+}
+
+#[tokio::test]
+async fn media_download_url_stops_at_the_authenticated_redirect() {
+    let server = MockServer::start().await;
+    let location = format!("{}/signed?expires=300", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/media-library/med_1/download"))
+        .and(header("authorization", "Bearer token"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", location.as_str()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/signed"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    media_command(&server)
+        .args(["download-url", "med_1"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(r#""url":"{location}""#)));
+}
+
+#[tokio::test]
+async fn media_mutations_and_metadata_use_the_documented_paths() {
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/media-library/med_1"))
+        .and(body_json(json!({ "tags": [], "lock_version": 0 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": {"tags": []} })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    media_command(&server)
+        .args([
+            "update-tags",
+            "med_1",
+            "--data",
+            r#"{"tags":[],"lock_version":0}"#,
+        ])
+        .assert()
+        .success();
+
+    for (args, verb, route, status, data) in [
+        (
+            vec!["get", "med_1"],
+            "GET",
+            "/media-library/med_1",
+            200,
+            json!({"width": 1280}),
+        ),
+        (
+            vec!["remove", "med_1"],
+            "DELETE",
+            "/media-library/med_1",
+            204,
+            json!(null),
+        ),
+        (
+            vec!["restore", "med_1"],
+            "POST",
+            "/media-library/med_1/restore",
+            200,
+            json!({"id": "med_1"}),
+        ),
+        (
+            vec!["purge", "med_1"],
+            "POST",
+            "/media-library/med_1/purge",
+            202,
+            json!({"id": "mpr_1"}),
+        ),
+        (
+            vec!["deletion", "mpr_1"],
+            "GET",
+            "/media-library/deletions/mpr_1",
+            200,
+            json!({"state": "complete"}),
+        ),
+        (
+            vec!["tags"],
+            "GET",
+            "/media-library/tags",
+            200,
+            json!([{"name": "press", "count": 1}]),
+        ),
+        (
+            vec!["storage"],
+            "GET",
+            "/media-library/storage",
+            200,
+            json!({"total_bytes": 5}),
+        ),
+    ] {
+        let response = match status {
+            204 => ResponseTemplate::new(status),
+            202 => ResponseTemplate::new(status)
+                .insert_header(
+                    "location",
+                    format!("{}/media-library/deletions/mpr_1", server.uri()),
+                )
+                .set_body_json(json!({ "data": data })),
+            _ => ResponseTemplate::new(status).set_body_json(json!({ "data": data })),
+        };
+        Mock::given(method(verb))
+            .and(path(route))
+            .and(header("authorization", "Bearer token"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let assertion = media_command(&server).args(args).assert().success();
+        let output: serde_json::Value =
+            serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+        if status == 204 {
+            assert_eq!(output["data"]["status"], 204);
+        } else {
+            assert_eq!(output["data"], data);
+        }
+        if status == 202 {
+            assert_eq!(
+                output["location"],
+                format!("{}/media-library/deletions/mpr_1", server.uri())
+            );
+        }
+    }
+}
 
 #[tokio::test]
 async fn subscribers_list_sends_auth_and_query_params() {

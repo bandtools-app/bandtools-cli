@@ -3,8 +3,9 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
     Method, StatusCode,
-    blocking::{Client as HttpClient, multipart},
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION, USER_AGENT},
+    blocking::{Client as HttpClient, RequestBuilder, multipart},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION, RETRY_AFTER},
+    redirect::Policy,
 };
 use serde_json::Value;
 
@@ -57,11 +58,7 @@ pub struct ApiResponse {
 
 impl ApiClient {
     pub fn new(config: &ResolvedConfig) -> Result<Self> {
-        let http = HttpClient::builder()
-            .timeout(Duration::from_secs(30))
-            .user_agent(format!("bt/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .context("failed to build HTTP client")?;
+        let http = Self::http_client(Policy::default())?;
 
         Ok(Self {
             http,
@@ -78,12 +75,7 @@ impl ApiClient {
         body: Body<'_>,
     ) -> Result<ApiResponse> {
         let url = self.url(path, query)?;
-        let mut request = self
-            .http
-            .request(method, url)
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
-            .header(ACCEPT, "application/json")
-            .header(USER_AGENT, format!("bt/{}", env!("CARGO_PKG_VERSION")));
+        let mut request = self.authenticated_request(&self.http, method, url);
 
         if let Body::Json(value) = body {
             request = request.json(value);
@@ -91,6 +83,37 @@ impl ApiClient {
 
         let response = request.send().context("request failed")?;
         Self::decode(response)
+    }
+
+    pub fn enrol_upload(&self, path: &str, body: &Value) -> Result<ApiResponse> {
+        let url = self.url(path, &QueryParams::default())?;
+        let response = self
+            .authenticated_request(&self.http, Method::POST, url)
+            .timeout(UPLOAD_TIMEOUT)
+            .json(body)
+            .send()
+            .context("request failed")?;
+        Self::decode(response)
+    }
+
+    pub fn redirect_location(&self, path: &str) -> Result<String> {
+        let http = Self::http_client(Policy::none())?;
+        let url = self.url(path, &QueryParams::default())?;
+        let response = self
+            .authenticated_request(&http, Method::GET, url)
+            .send()
+            .context("request failed")?;
+        if response.status() == StatusCode::FOUND
+            && let Some(location) = header_to_string(response.headers(), LOCATION)
+            && !location.is_empty()
+        {
+            return Ok(location);
+        }
+        let response = Self::decode(response)?;
+        bail!(
+            "expected a 302 redirect with a Location header, received {}",
+            response.status
+        )
     }
 
     pub fn multipart_file(&self, path: &str, field: &str, file: PathBuf) -> Result<ApiResponse> {
@@ -124,6 +147,23 @@ impl ApiClient {
         file: PathBuf,
         content_type: Option<&str>,
     ) -> Result<ApiResponse> {
+        self.multipart_post_file_with_fields(
+            path,
+            field,
+            file,
+            content_type,
+            QueryParams::default(),
+        )
+    }
+
+    pub fn multipart_post_file_with_fields(
+        &self,
+        path: &str,
+        field: &str,
+        file: PathBuf,
+        content_type: Option<&str>,
+        fields: QueryParams,
+    ) -> Result<ApiResponse> {
         let url = self.url(path, &QueryParams::default())?;
         let filename = file
             .file_name()
@@ -139,18 +179,38 @@ impl ApiClient {
         } else {
             part
         };
-        let form = multipart::Form::new().part(field.to_string(), part);
+        let mut form = multipart::Form::new().part(field.to_string(), part);
+        for (name, value) in fields.0 {
+            form = form.text(name, value);
+        }
 
         let response = self
-            .http
-            .post(url)
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
-            .header(ACCEPT, "application/json")
+            .authenticated_request(&self.http, Method::POST, url)
             .timeout(UPLOAD_TIMEOUT)
             .multipart(form)
             .send()
             .context("request failed")?;
         Self::decode(response)
+    }
+
+    fn http_client(redirect: Policy) -> Result<HttpClient> {
+        HttpClient::builder()
+            .timeout(Duration::from_secs(30))
+            .user_agent(format!("bt/{}", env!("CARGO_PKG_VERSION")))
+            .redirect(redirect)
+            .build()
+            .context("failed to build HTTP client")
+    }
+
+    fn authenticated_request(
+        &self,
+        http: &HttpClient,
+        method: Method,
+        url: reqwest::Url,
+    ) -> RequestBuilder {
+        http.request(method, url)
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ACCEPT, "application/json")
     }
 
     fn url(&self, path: &str, query: &QueryParams) -> Result<reqwest::Url> {
@@ -169,6 +229,7 @@ impl ApiClient {
     fn decode(response: reqwest::blocking::Response) -> Result<ApiResponse> {
         let status = response.status();
         let location = header_to_string(response.headers(), LOCATION);
+        let retry_after = header_to_string(response.headers(), RETRY_AFTER);
         let content_type = header_to_string(response.headers(), CONTENT_TYPE);
         let bytes = response.bytes().context("failed to read response body")?;
         let body = if bytes.is_empty() {
@@ -191,20 +252,27 @@ impl ApiClient {
             });
         }
 
-        let message = body
-            .as_ref()
-            .and_then(|value| value.pointer("/error/message"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                body.as_ref()
-                    .and_then(|value| value.pointer("/error/code"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| status.to_string());
-
-        Err(anyhow!("BandTools API returned {status}: {message}"))
+        let error = body.as_ref().and_then(|value| value.get("error"));
+        let code = error
+            .and_then(|value| value.get("code"))
+            .and_then(Value::as_str);
+        let message = error
+            .and_then(|value| value.get("message"))
+            .and_then(Value::as_str);
+        let description = match (code, message) {
+            (Some(code), Some(message)) => format!(" ({code}): {message}"),
+            (Some(code), None) => format!(" ({code})"),
+            (None, Some(message)) => format!(": {message}"),
+            (None, None) => String::new(),
+        };
+        let mut message = format!("BandTools API returned {status}{description}");
+        if let Some(location) = location {
+            message.push_str(&format!("\nLocation: {location}"));
+        }
+        if let Some(retry_after) = retry_after {
+            message.push_str(&format!("\nRetry-After: {retry_after}"));
+        }
+        Err(anyhow!(message))
     }
 }
 

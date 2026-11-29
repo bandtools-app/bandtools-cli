@@ -9,6 +9,7 @@ fn top_level_help_lists_command_groups() {
         .success()
         .stdout(predicate::str::contains("subscribers"))
         .stdout(predicate::str::contains("newsletters"))
+        .stdout(predicate::str::contains("media-library"))
         .stdout(predicate::str::contains("automatic-newsletters"))
         .stdout(predicate::str::contains("webhooks"))
         .stdout(predicate::str::contains("--compact-json"))
@@ -202,4 +203,26 @@ fn api_commands_require_token() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("missing BandTools API token"));
+}
+#[test]
+fn media_library_help_lists_commands_and_upload_options() {
+    Command::cargo_bin("bt")
+        .unwrap()
+        .args(["media-library", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("download-url"))
+        .stdout(predicate::str::contains("update-tags"))
+        .stdout(predicate::str::contains("deletion"));
+
+    Command::cargo_bin("bt")
+        .unwrap()
+        .args(["media-library", "upload", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--content-type"))
+        .stdout(predicate::str::contains("--tag"))
+        .stdout(predicate::str::contains("--mode"))
+        .stdout(predicate::str::contains("inline"))
+        .stdout(predicate::str::contains("batch"));
 }
