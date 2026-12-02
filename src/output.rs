@@ -11,6 +11,8 @@ use tui::{
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap},
 };
 
+const TABLE_COLUMN_SPACING: u16 = 2;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputFormat {
     Json { pretty: bool },
@@ -43,6 +45,24 @@ pub fn print_value(format: OutputFormat, value: &Value) -> Result<()> {
 fn render_tui(value: &Value, width: u16, colour: bool) -> Result<String> {
     let model = ResponseModel::from_value(value)?;
     let width = width.clamp(40, 140);
+    // The layout has a one-cell margin and the table has a one-cell border on each side.
+    let table_width = width - 4;
+    let array_widths = match &model {
+        ResponseModel::Array { columns, rows, .. } => {
+            if let Some(filename_index) = media_filename_index(columns) {
+                let id_width = observed_column_width(&columns[0], rows, 0);
+                let minimum_width =
+                    id_width + usize::from(TABLE_COLUMN_SPACING) + columns[filename_index].len();
+                if minimum_width > usize::from(table_width) {
+                    return Ok(model.render_plain());
+                }
+                media_column_widths(columns, rows, table_width, id_width as u16, filename_index)
+            } else {
+                array_column_widths(columns, rows, width - 2)
+            }
+        }
+        _ => Vec::new(),
+    };
     let header = HeaderModel::for_width(width);
     let header_height = header.height();
     let content_lines = model.content_line_count();
@@ -78,7 +98,7 @@ fn render_tui(value: &Value, width: u16, colour: bool) -> Result<String> {
             );
             frame.render_widget(title, chunks[0]);
 
-            model.render(frame, chunks[1]);
+            model.render(frame, chunks[1], &array_widths);
 
             let footer = Paragraph::new(model.footer()).block(
                 Block::default()
@@ -258,7 +278,12 @@ impl ResponseModel {
         }
     }
 
-    fn render<B: tui::backend::Backend>(&self, frame: &mut tui::Frame<B>, area: Rect) {
+    fn render<B: tui::backend::Backend>(
+        &self,
+        frame: &mut tui::Frame<B>,
+        area: Rect,
+        array_widths: &[u16],
+    ) {
         match self {
             Self::Array {
                 title,
@@ -266,26 +291,29 @@ impl ResponseModel {
                 columns,
                 ..
             } => {
-                let header = Row::new(columns.iter().map(|column| {
-                    Cell::from(column.clone()).style(
+                let visible_columns = array_widths
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, width)| *width > 0);
+                let header = Row::new(visible_columns.clone().map(|(index, _)| {
+                    Cell::from(columns[index].as_str()).style(
                         Style::default()
                             .fg(Color::Yellow)
                             .add_modifier(Modifier::BOLD),
                     )
                 }))
                 .bottom_margin(1);
-                let column_widths = array_column_widths(columns, rows, area.width);
+                let widths = visible_columns
+                    .clone()
+                    .map(|(_, width)| Constraint::Length(width))
+                    .collect::<Vec<_>>();
                 let rows = rows.iter().map(|row| {
-                    Row::new(row.iter().zip(column_widths.iter()).map(|(value, width)| {
-                        Cell::from(truncate(value, *width as usize))
+                    Row::new(visible_columns.clone().map(|(index, width)| {
+                        Cell::from(truncate(&row[index], width as usize))
                             .style(Style::default().fg(Color::LightGreen))
                     }))
                 });
-                let widths = column_widths
-                    .iter()
-                    .copied()
-                    .map(Constraint::Length)
-                    .collect::<Vec<_>>();
                 let table = Table::new(rows)
                     .header(header)
                     .block(
@@ -298,7 +326,7 @@ impl ResponseModel {
                             )),
                     )
                     .widths(&widths)
-                    .column_spacing(2);
+                    .column_spacing(TABLE_COLUMN_SPACING);
                 frame.render_widget(table, area);
             }
             Self::Object { title, rows, .. } => {
@@ -582,6 +610,43 @@ fn stdout_supports_colour() -> bool {
     std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
 }
 
+fn media_filename_index(columns: &[String]) -> Option<usize> {
+    columns.first().filter(|column| column.as_str() == "id")?;
+    columns.iter().position(|column| column == "filename")
+}
+
+fn media_column_widths(
+    columns: &[String],
+    rows: &[Vec<String>],
+    table_width: u16,
+    id_width: u16,
+    filename_index: usize,
+) -> Vec<u16> {
+    let mut widths = vec![0; columns.len()];
+    widths[0] = id_width;
+    let mut remaining = table_width - id_width;
+
+    // Allocate space in priority order, then render the columns in their original order.
+    let indices = std::iter::once(filename_index)
+        .chain((1..columns.len()).filter(|&index| index != filename_index));
+    for index in indices {
+        let column = &columns[index];
+        let available = remaining.saturating_sub(TABLE_COLUMN_SPACING);
+        if usize::from(available) < Span::raw(column.as_str()).width() {
+            continue;
+        }
+        let width = if index == filename_index {
+            observed_column_width(column, rows, index).min(usize::from(available)) as u16
+        } else {
+            desired_column_width(column, rows, index).min(available)
+        };
+        widths[index] = width;
+        remaining -= width + TABLE_COLUMN_SPACING;
+    }
+
+    widths
+}
+
 fn array_column_widths(columns: &[String], rows: &[Vec<String>], area_width: u16) -> Vec<u16> {
     let count = columns.len();
     if count == 0 {
@@ -590,7 +655,7 @@ fn array_column_widths(columns: &[String], rows: &[Vec<String>], area_width: u16
 
     let usable = area_width
         .saturating_sub(2)
-        .saturating_sub((count.saturating_sub(1) * 2) as u16);
+        .saturating_sub(count.saturating_sub(1) as u16 * TABLE_COLUMN_SPACING);
     let mut widths = columns
         .iter()
         .enumerate()
@@ -620,15 +685,17 @@ fn array_column_widths(columns: &[String], rows: &[Vec<String>], area_width: u16
 }
 
 fn desired_column_width(column: &str, rows: &[Vec<String>], index: usize) -> u16 {
-    let content_width = rows
-        .iter()
-        .filter_map(|row| row.get(index))
-        .map(|value| value.chars().count() as u16)
-        .max()
-        .unwrap_or(0);
-    let observed_width = (column.chars().count() as u16).max(content_width);
+    observed_column_width(column, rows, index).clamp(
+        usize::from(column_min_width(column)),
+        usize::from(column_width_cap(column)),
+    ) as u16
+}
 
-    observed_width.clamp(column_min_width(column), column_width_cap(column))
+fn observed_column_width(column: &str, rows: &[Vec<String>], index: usize) -> usize {
+    rows.iter()
+        .filter_map(|row| row.get(index))
+        .map(|value| Span::raw(value.as_str()).width())
+        .fold(Span::raw(column).width(), usize::max)
 }
 
 fn column_width_cap(column: &str) -> u16 {
@@ -667,15 +734,22 @@ fn object_table_widths(area_width: u16) -> [Constraint; 2] {
     ]
 }
 
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
+fn truncate(value: &str, max_width: usize) -> String {
+    let span = Span::raw(value);
+    if span.width() <= max_width {
         return value.to_string();
     }
 
-    let mut truncated = value
-        .chars()
-        .take(max_chars.saturating_sub(1))
-        .collect::<String>();
+    let mut remaining = max_width - 1;
+    let mut truncated = String::new();
+    for grapheme in span.styled_graphemes(Style::default()) {
+        let width = Span::raw(grapheme.symbol).width();
+        if width > remaining {
+            break;
+        }
+        truncated.push_str(grapheme.symbol);
+        remaining -= width;
+    }
     truncated.push('…');
     truncated
 }
@@ -692,7 +766,8 @@ fn buffer_to_string(buffer: &tui::buffer::Buffer, colour: bool) -> String {
 
         if let Some(last_content_x) = last_content_x {
             let mut current_style = CellStyle::default();
-            for x in area.x..=last_content_x {
+            let mut x = area.x;
+            while x <= last_content_x {
                 let cell = buffer.get(x, y);
                 if colour {
                     let style = CellStyle::from_cell(cell);
@@ -702,6 +777,7 @@ fn buffer_to_string(buffer: &tui::buffer::Buffer, colour: bool) -> String {
                     }
                 }
                 line.push_str(cell.symbol.as_str());
+                x += Span::raw(cell.symbol.as_str()).width().max(1) as u16;
             }
 
             if colour && current_style.is_styled() {
@@ -814,6 +890,38 @@ mod tests {
 
         assert!(rendered.contains("press.jpg"));
         assert!(rendered.contains("unknown tags: live"));
+    }
+
+    #[test]
+    fn narrow_media_table_preserves_ids_and_truncates_filenames_to_fit() {
+        let id = "med_01JY3JGQ62WQ9MGQNJ5X1KHKES";
+        let value = json!({"data": [{
+            "id": id,
+            "filename": "東京公演 - rehearsals and soundcheck.wav",
+            "state": "ready",
+            "media_type": "audio",
+            "byte_size": 12345678,
+            "created_at": "2026-11-29T12:00:00Z"
+        }]});
+
+        let rendered = render_tui(&value, 60, false).unwrap();
+
+        assert!(rendered.contains(id));
+        assert!(rendered.contains("東京公演 - rehearsals a…"));
+        assert!(rendered.lines().all(|line| Span::raw(line).width() <= 60));
+    }
+
+    #[test]
+    fn media_list_uses_plain_output_if_the_key_columns_cannot_fit() {
+        let id = "med_01JY3JGQ62WQ9MGQNJ5X1KHKES";
+        let filename = "rehearsal.wav";
+        let value = json!({"data": [{"id": id, "filename": filename}]});
+
+        let rendered = render_tui(&value, 40, false).unwrap();
+
+        assert_eq!(rendered, render_plain(&value).unwrap());
+        assert!(rendered.contains(id));
+        assert!(rendered.contains(filename));
     }
 
     #[test]

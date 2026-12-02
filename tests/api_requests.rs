@@ -74,6 +74,66 @@ async fn media_list_encodes_repeated_tags_and_preserves_pagination_metadata() {
 }
 
 #[tokio::test]
+async fn media_list_shows_full_ids_and_filenames_in_the_terminal_table() {
+    let server = MockServer::start().await;
+    let id = "med_01JY3JGQ62WQ9MGQNJ5X1KHKES";
+    let filename = "Autumn tour rehearsal - full band mix.wav";
+    let item = json!({
+        "id": id,
+        "filename": filename,
+        "state": "ready",
+        "media_type": "audio",
+        "byte_size": 12345678,
+        "created_at": "2026-11-29T12:00:00Z",
+        "updated_at": "2026-11-29T13:00:00Z"
+    });
+    Mock::given(method("GET"))
+        .and(path("/media-library"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [item]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/media-library/{id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": item})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let directory = tempfile::tempdir().unwrap();
+    let list = Command::cargo_bin("bt")
+        .unwrap()
+        .args([
+            "--api-url",
+            &server.uri(),
+            "--api-token",
+            "token",
+            "--config",
+        ])
+        .arg(directory.path().join("config.toml"))
+        .args(["media-library", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("│id"))
+        .stdout(predicate::str::contains(filename))
+        .stdout(predicate::str::contains("ready"));
+    let output = std::str::from_utf8(&list.get_output().stdout).unwrap();
+    let listed_id = output
+        .lines()
+        .filter_map(|line| line.strip_prefix(" │"))
+        .filter_map(|row| row.split_whitespace().next())
+        .find(|cell| cell.starts_with("med_"))
+        .unwrap();
+    assert_eq!(listed_id, id);
+
+    media_command(&server)
+        .args(["get", listed_id])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(filename));
+}
+
+#[tokio::test]
 async fn media_upload_sends_multipart_tags_and_outputs_polling_location() {
     let server = MockServer::start().await;
     let location = format!("{}/media-library/med_1", server.uri());
