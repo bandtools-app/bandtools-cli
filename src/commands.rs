@@ -1,8 +1,13 @@
-use std::path::PathBuf;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::CommandFactory;
 use clap_complete::generate;
+use md5::{Digest, Md5};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 
@@ -148,6 +153,7 @@ fn subscribers(
             let mut query = page_query(args.page);
             query.push_opt("sort", args.sort.as_ref().map(value_enum_string));
             query.push_opt("filter", args.filter.as_ref().map(value_enum_string));
+            query.push_opt("q", args.search);
             print_response(
                 client,
                 format,
@@ -198,6 +204,31 @@ fn subscribers(
                 Body::Empty,
             )
         }
+        SubscribersSubcommand::Deliveries(args) => {
+            let mut query = page_query(args.page);
+            query.push_opt("sort", args.sort.as_ref().map(value_enum_string));
+            print_response(
+                client,
+                format,
+                Method::GET,
+                &format!("/subscribers/{}/deliveries", segment(&args.id)),
+                query,
+                Body::Empty,
+            )
+        }
+        SubscribersSubcommand::Activity(args) => {
+            let mut query = page_query(args.page);
+            query.push_opt("action", args.action.map(SubscriberAction::api_value));
+            print_response(
+                client,
+                format,
+                Method::GET,
+                "/subscribers/activity",
+                query,
+                Body::Empty,
+            )
+        }
+        SubscribersSubcommand::Export(args) => export_subscribers(client, format, args),
         SubscribersSubcommand::Imports(imports) => match imports.command {
             ImportsSubcommand::Create(args) => {
                 if let Some(file) = args.file {
@@ -228,6 +259,36 @@ fn subscribers(
             ),
         },
     }
+}
+
+fn export_subscribers(
+    client: &ApiClient,
+    format: OutputFormat,
+    args: SubscriberExportArgs,
+) -> Result<()> {
+    let mut query = QueryParams::default();
+    query.push("format", value_enum_string(&args.format));
+    let bytes = client.download("/subscribers/export", &query)?;
+
+    if let Some(path) = args.output {
+        return write_output_file(format, &path, &bytes);
+    }
+    if args.format == ExportFormat::Json {
+        let rows: Value = serde_json::from_slice(&bytes).context("failed to parse JSON export")?;
+        return print_value(format, &json!({ "data": rows }));
+    }
+
+    std::io::stdout()
+        .write_all(&bytes)
+        .context("failed to write export to standard output")
+}
+
+fn write_output_file(format: OutputFormat, path: &Path, bytes: &[u8]) -> Result<()> {
+    std::fs::write(path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
+    print_value(
+        format,
+        &json!({ "data": { "path": path, "byte_size": bytes.len() } }),
+    )
 }
 
 fn account(client: &ApiClient, format: OutputFormat, command: AccountCommand) -> Result<()> {
@@ -280,13 +341,65 @@ fn account(client: &ApiClient, format: OutputFormat, command: AccountCommand) ->
         ),
         AccountSubcommand::Themes(command) => themes(client, format, command),
         AccountSubcommand::Pages(command) => pages(client, format, command),
-        AccountSubcommand::ConfirmationEmail(command) => simple_json_resource(
+        AccountSubcommand::ConfirmationEmail(command) => {
+            const ROOT: &str = "/account/confirmation-email";
+            const KEY: &str = "confirmation_email";
+            match command.command {
+                ConfirmationEmailSubcommand::Get => {
+                    simple_json_resource(client, format, ROOT, KEY, SimpleJsonSubcommand::Get)
+                }
+                ConfirmationEmailSubcommand::Update(args) => simple_json_resource(
+                    client,
+                    format,
+                    ROOT,
+                    KEY,
+                    SimpleJsonSubcommand::Update(args),
+                ),
+                ConfirmationEmailSubcommand::Preview(args) => {
+                    post_json(client, format, &format!("{ROOT}/preview"), KEY, args)
+                }
+            }
+        }
+        AccountSubcommand::Usage => print_response(
             client,
             format,
-            "/account/confirmation-email",
-            "confirmation_email",
-            command.command,
+            Method::GET,
+            "/account/usage",
+            QueryParams::default(),
+            Body::Empty,
         ),
+        AccountSubcommand::Share => print_response(
+            client,
+            format,
+            Method::GET,
+            "/account/share",
+            QueryParams::default(),
+            Body::Empty,
+        ),
+        AccountSubcommand::SendTo(command) => {
+            const ROOT: &str = "/account/send-to-settings";
+            match command.command {
+                SendToSubcommand::Get => print_response(
+                    client,
+                    format,
+                    Method::GET,
+                    ROOT,
+                    QueryParams::default(),
+                    Body::Empty,
+                ),
+                SendToSubcommand::Update(args) => {
+                    patch_json(client, format, ROOT, "send_to_settings", args)
+                }
+                SendToSubcommand::Regenerate => print_response(
+                    client,
+                    format,
+                    Method::POST,
+                    &format!("{ROOT}/regenerate"),
+                    QueryParams::default(),
+                    Body::Empty,
+                ),
+            }
+        }
     }
 }
 
@@ -438,6 +551,9 @@ fn pages(client: &ApiClient, format: OutputFormat, command: PagesCommand) -> Res
             Body::Empty,
         ),
         PageSubcommand::Update(args) => patch_json(client, format, &root, &body_key, args),
+        PageSubcommand::Preview(args) => {
+            post_json(client, format, &format!("{root}/preview"), &body_key, args)
+        }
         PageSubcommand::UploadBackground(args) => {
             let response = client.multipart_file(
                 &format!("{root}/background-image"),
@@ -466,6 +582,8 @@ fn newsletters(
             let mut query = page_query(args.page);
             query.push("status", value_enum_string(&args.status));
             query.push_opt("sort", args.sort);
+            query.push_opt("archived", args.archived.then_some("true"));
+            query.push_opt("open_review", args.open_review.then_some("true"));
             print_response(
                 client,
                 format,
@@ -558,6 +676,52 @@ fn newsletters(
             QueryParams::default(),
             Body::Empty,
         ),
+        NewslettersSubcommand::Appeal(args) => {
+            action_by_id(client, format, "/newsletters", &args.id, "appeal")
+        }
+        NewslettersSubcommand::Withdraw(args) => {
+            action_by_id(client, format, "/newsletters", &args.id, "withdraw")
+        }
+        NewslettersSubcommand::Deliveries(args) => {
+            let mut query = page_query(args.page);
+            query.push_opt("filter", args.filter.as_ref().map(value_enum_string));
+            query.push_opt("q", args.search);
+            print_response(
+                client,
+                format,
+                Method::GET,
+                &format!("/newsletters/{}/deliveries", segment(&args.id)),
+                query,
+                Body::Empty,
+            )
+        }
+        NewslettersSubcommand::RenderPreview(args) => {
+            let body = json_from_data(args.data, args.data_file)?;
+            print_response(
+                client,
+                format,
+                Method::POST,
+                "/newsletters/rendered-preview",
+                QueryParams::default(),
+                Body::Json(&body),
+            )
+        }
+        NewslettersSubcommand::DeleteDrafts(args) => {
+            if !args.confirm {
+                bail!("delete-drafts requires --confirm");
+            }
+            let mut query = QueryParams::default();
+            query.push("status", "draft");
+            query.push("confirm", "true");
+            print_response(
+                client,
+                format,
+                Method::DELETE,
+                "/newsletters",
+                query,
+                Body::Empty,
+            )
+        }
         NewslettersSubcommand::Collaborators(command) => collaborators(client, format, command),
         NewslettersSubcommand::Lock(command) => locks(client, format, command),
         NewslettersSubcommand::Attachments(command) => match command.command {
@@ -587,6 +751,7 @@ fn media_library(
             query.push_opt("status", args.status.as_ref().map(value_enum_string));
             query.push_opt("type", args.media_type.as_ref().map(value_enum_string));
             query.push_opt("sort", args.sort.as_ref().map(value_enum_string));
+            query.push_opt("untagged", args.untagged.then_some("1"));
             for tag in args.tags {
                 query.push("tags[]", tag);
             }
@@ -646,6 +811,19 @@ fn media_library(
                 client.redirect_location(&format!("{ROOT}/{}/download", segment(&args.id)))?;
             print_value(format, &json!({ "data": { "url": location } }))
         }
+        MediaLibrarySubcommand::PreviewUrl(args) => {
+            let location =
+                client.redirect_location(&format!("{ROOT}/{}/preview", segment(&args.id)))?;
+            print_value(format, &json!({ "data": { "url": location } }))
+        }
+        MediaLibrarySubcommand::Thumbnail(args) => {
+            let bytes = client.download(
+                &format!("{ROOT}/{}/thumbnail", segment(&args.id)),
+                &QueryParams::default(),
+            )?;
+            write_output_file(format, &args.output, &bytes)
+        }
+        MediaLibrarySubcommand::Duplicates(args) => media_duplicates(client, format, args),
         MediaLibrarySubcommand::Restore(args) => {
             action_by_id(client, format, ROOT, &args.id, "restore")
         }
@@ -656,6 +834,78 @@ fn media_library(
             get_by_id(client, format, "/media-library/deletions", &args.id)
         }
     }
+}
+
+fn media_duplicates(
+    client: &ApiClient,
+    format: OutputFormat,
+    args: MediaDuplicatesArgs,
+) -> Result<()> {
+    const PATH: &str = "/media-library/duplicates";
+
+    if args.files.is_empty() {
+        let body = json_from_data(args.body.data, args.body.data_file)?;
+        return print_response(
+            client,
+            format,
+            Method::POST,
+            PATH,
+            QueryParams::default(),
+            Body::Json(&body),
+        );
+    }
+
+    let files = args
+        .files
+        .iter()
+        .map(|path| duplicate_candidate(path))
+        .collect::<Result<Vec<_>>>()?;
+    let body = json!({ "files": files });
+    let response = client.request(
+        Method::POST,
+        PATH,
+        &QueryParams::default(),
+        Body::Json(&body),
+    )?;
+    let mut value = response_json(response);
+
+    // Pair each match with the local file it was checked for, in request order.
+    let matches = value
+        .pointer("/data/matches")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows: Vec<Value> = args
+        .files
+        .iter()
+        .zip(matches)
+        .map(|(path, matched)| {
+            json!({
+                "file": path.display().to_string(),
+                "id": matched.get("id").cloned().unwrap_or(Value::Null),
+                "filename": matched.get("filename").cloned().unwrap_or(Value::Null),
+                "removed": matched.get("removed").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("data".to_string(), Value::Array(rows));
+    }
+    print_value(format, &value)
+}
+
+/// Describe a local file the way the duplicate check expects: a Base64 MD5
+/// checksum, its size, and the content type an upload of it would use.
+fn duplicate_candidate(path: &Path) -> Result<Value> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let checksum = BASE64_STANDARD.encode(Md5::digest(&bytes));
+    let content_type = mime_guess::from_path(path).first_or_octet_stream();
+    Ok(json!({
+        "checksum": checksum,
+        "byte_size": bytes.len(),
+        "content_type": content_type.essence_str(),
+    }))
 }
 
 fn collaborators(
@@ -693,6 +943,18 @@ fn collaborators(
                 Body::Json(&body),
             )
         }
+        CollaboratorsSubcommand::Resend(args) => print_response(
+            client,
+            format,
+            Method::POST,
+            &format!(
+                "/newsletters/{}/collaborators/{}/resend",
+                segment(&args.newsletter_id),
+                args.id
+            ),
+            QueryParams::default(),
+            Body::Empty,
+        ),
         CollaboratorsSubcommand::Revoke(args) => print_response_empty_ok(
             client,
             format,

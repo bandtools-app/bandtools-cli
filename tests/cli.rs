@@ -226,3 +226,49 @@ fn media_library_help_lists_commands_and_upload_options() {
         .stdout(predicate::str::contains("inline"))
         .stdout(predicate::str::contains("batch"));
 }
+
+#[test]
+fn help_lists_expanded_api_commands() {
+    for (args, commands) in [
+        (
+            vec!["subscribers", "--help"],
+            vec!["deliveries", "activity", "export"],
+        ),
+        (vec!["account", "--help"], vec!["usage", "share", "send-to"]),
+        (
+            vec!["newsletters", "--help"],
+            vec![
+                "appeal",
+                "withdraw",
+                "deliveries",
+                "render-preview",
+                "delete-drafts",
+            ],
+        ),
+        (
+            vec!["media-library", "--help"],
+            vec!["preview-url", "thumbnail", "duplicates"],
+        ),
+        (
+            vec!["newsletters", "collaborators", "--help"],
+            vec!["resend"],
+        ),
+        (
+            vec!["account", "confirmation-email", "--help"],
+            vec!["preview"],
+        ),
+        (
+            vec!["account", "pages", "subscribe", "--help"],
+            vec!["preview"],
+        ),
+    ] {
+        let mut assert = Command::cargo_bin("bt")
+            .unwrap()
+            .args(&args)
+            .assert()
+            .success();
+        for command in commands {
+            assert = assert.stdout(predicate::str::contains(command));
+        }
+    }
+}

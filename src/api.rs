@@ -96,6 +96,24 @@ impl ApiClient {
         Self::decode(response)
     }
 
+    /// Fetch a non-JSON response body, such as an export file or image, as raw bytes.
+    pub fn download(&self, path: &str, query: &QueryParams) -> Result<Vec<u8>> {
+        let url = self.url(path, query)?;
+        let response = self
+            .authenticated_request(&self.http, Method::GET, url)
+            .send()
+            .context("request failed")?;
+        if !response.status().is_success() {
+            let response = Self::decode(response)?;
+            bail!(
+                "expected a successful response, received {}",
+                response.status
+            );
+        }
+        let bytes = response.bytes().context("failed to read response body")?;
+        Ok(bytes.to_vec())
+    }
+
     pub fn redirect_location(&self, path: &str) -> Result<String> {
         let http = Self::http_client(Policy::none())?;
         let url = self.url(path, &QueryParams::default())?;

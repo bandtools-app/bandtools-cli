@@ -150,6 +150,12 @@ pub enum SubscribersSubcommand {
     Delete(IdArg),
     #[command(name = "delete-all", about = "Delete all subscribers")]
     DeleteAll(DeleteAllSubscribersArgs),
+    #[command(about = "List the newsletters a subscriber has received")]
+    Deliveries(SubscriberDeliveriesArgs),
+    #[command(about = "List subscribe, unsubscribe and removal events")]
+    Activity(SubscriberActivityArgs),
+    #[command(about = "Export confirmed subscribers as JSON or CSV")]
+    Export(SubscriberExportArgs),
     #[command(about = "Manage subscriber imports")]
     Imports(ImportsCommand),
 }
@@ -162,6 +168,68 @@ pub struct SubscribersListArgs {
     pub sort: Option<SubscriberSort>,
     #[arg(long, value_enum, help = "Confirmation status filter")]
     pub filter: Option<SubscriberFilter>,
+    #[arg(long, value_name = "TEXT", help = SEARCH_HELP)]
+    pub search: Option<String>,
+}
+
+const SEARCH_HELP: &str = "Show only rows whose email address contains this text";
+
+#[derive(Debug, Args)]
+pub struct SubscriberDeliveriesArgs {
+    pub id: String,
+    #[command(flatten)]
+    pub page: PageArgs,
+    #[arg(long, value_enum, help = "Sort order")]
+    pub sort: Option<SentSort>,
+}
+
+#[derive(Debug, ValueEnum, Clone)]
+pub enum SentSort {
+    SentDesc,
+    SentAsc,
+}
+
+#[derive(Debug, Args)]
+pub struct SubscriberActivityArgs {
+    #[command(flatten)]
+    pub page: PageArgs,
+    #[arg(long, value_enum, help = "Show only one kind of event")]
+    pub action: Option<SubscriberAction>,
+}
+
+#[derive(Debug, ValueEnum, Clone, Copy)]
+pub enum SubscriberAction {
+    Subscribed,
+    Unsubscribed,
+    Removed,
+}
+
+impl SubscriberAction {
+    pub fn api_value(self) -> &'static str {
+        match self {
+            Self::Subscribed => "Subscribed",
+            Self::Unsubscribed => "Unsubscribed",
+            Self::Removed => "Removed",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct SubscriberExportArgs {
+    #[arg(long, value_enum, default_value = "json", help = "Export format")]
+    pub format: ExportFormat,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Write the export to a file instead of standard output"
+    )]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, ValueEnum, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Json,
+    Csv,
 }
 
 #[derive(Debug, Args)]
@@ -224,6 +292,28 @@ pub enum AccountSubcommand {
     Pages(PagesCommand),
     #[command(name = "confirmation-email", about = "Manage the confirmation email")]
     ConfirmationEmail(ConfirmationEmailCommand),
+    #[command(about = "Show plan usage and limits")]
+    Usage,
+    #[command(about = "Show the subscribe link and embeddable form")]
+    Share,
+    #[command(name = "send-to", about = "Manage the private SendTo address")]
+    SendTo(SendToCommand),
+}
+
+#[derive(Debug, Args)]
+pub struct SendToCommand {
+    #[command(subcommand)]
+    pub command: SendToSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SendToSubcommand {
+    #[command(about = "Show the SendTo address and options")]
+    Get,
+    #[command(about = "Update SendTo options")]
+    Update(JsonBodyArgs),
+    #[command(about = "Replace the SendTo address with a new one")]
+    Regenerate,
 }
 
 #[derive(Debug, Args)]
@@ -327,7 +417,15 @@ pub struct NewsletterSettingsCommand {
 #[derive(Debug, Args)]
 pub struct ConfirmationEmailCommand {
     #[command(subcommand)]
-    pub command: SimpleJsonSubcommand,
+    pub command: ConfirmationEmailSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfirmationEmailSubcommand {
+    Get,
+    Update(JsonBodyArgs),
+    #[command(about = "Render unsaved confirmation email changes")]
+    Preview(JsonBodyArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -407,6 +505,8 @@ pub struct PageCommand {
 pub enum PageSubcommand {
     Get,
     Update(JsonBodyArgs),
+    #[command(about = "Render unsaved page design changes")]
+    Preview(JsonBodyArgs),
     #[command(name = "upload-background")]
     UploadBackground(BackgroundUploadArgs),
     #[command(name = "delete-background")]
@@ -445,6 +545,19 @@ pub enum NewslettersSubcommand {
     Schedule(ScheduleArgs),
     #[command(name = "cancel-schedule")]
     CancelSchedule(IdArg),
+    #[command(about = "Appeal the review decision for a rejected newsletter")]
+    Appeal(IdArg),
+    #[command(about = "Return a newsletter awaiting review to drafts")]
+    Withdraw(IdArg),
+    #[command(about = "List the recipients of a sent newsletter")]
+    Deliveries(NewsletterDeliveriesArgs),
+    #[command(
+        name = "render-preview",
+        about = "Render unsaved subject and message HTML without saving"
+    )]
+    RenderPreview(JsonBodyArgs),
+    #[command(name = "delete-drafts", about = "Delete all unscheduled drafts")]
+    DeleteDrafts(DeleteDraftsArgs),
     Collaborators(CollaboratorsCommand),
     Lock(LockCommand),
     Attachments(AttachmentsCommand),
@@ -456,8 +569,12 @@ pub struct NewslettersListArgs {
     pub status: NewsletterStatus,
     #[command(flatten)]
     pub page: PageArgs,
-    #[arg(long)]
+    #[arg(long, help = "Sort order, such as updated_desc or sent_desc")]
     pub sort: Option<String>,
+    #[arg(long, help = "List only newsletters shown in the public archive")]
+    pub archived: bool,
+    #[arg(long, help = "List only held newsletters whose review is still open")]
+    pub open_review: bool,
 }
 
 #[derive(Debug, ValueEnum, Clone)]
@@ -465,6 +582,33 @@ pub enum NewsletterStatus {
     Draft,
     Sent,
     Scheduled,
+    Held,
+}
+
+#[derive(Debug, Args)]
+pub struct NewsletterDeliveriesArgs {
+    pub id: String,
+    #[command(flatten)]
+    pub page: PageArgs,
+    #[arg(long, value_enum, help = "Show only one delivery status")]
+    pub filter: Option<DeliveryFilter>,
+    #[arg(long, value_name = "TEXT", help = SEARCH_HELP)]
+    pub search: Option<String>,
+}
+
+#[derive(Debug, ValueEnum, Clone)]
+pub enum DeliveryFilter {
+    All,
+    Queued,
+    Delivered,
+    TemporaryFail,
+    PermanentFail,
+}
+
+#[derive(Debug, Args)]
+pub struct DeleteDraftsArgs {
+    #[arg(long, help = "Required confirmation for deleting all drafts")]
+    pub confirm: bool,
 }
 
 #[derive(Debug, Args)]
@@ -484,6 +628,8 @@ pub struct CollaboratorsCommand {
 pub enum CollaboratorsSubcommand {
     List(CollaboratorsListArgs),
     Invite(CollaboratorInviteArgs),
+    #[command(about = "Resend a pending invitation")]
+    Resend(CollaboratorRevokeArgs),
     Revoke(CollaboratorRevokeArgs),
 }
 
@@ -580,6 +726,12 @@ pub enum MediaLibrarySubcommand {
     Remove(IdArg),
     #[command(about = "Get the original's storage URL")]
     DownloadUrl(IdArg),
+    #[command(about = "Get the storage URL for viewing the original inline")]
+    PreviewUrl(IdArg),
+    #[command(about = "Save the item's WebP thumbnail or video poster")]
+    Thumbnail(MediaThumbnailArgs),
+    #[command(about = "Check whether files are already in the library")]
+    Duplicates(MediaDuplicatesArgs),
     #[command(about = "Restore a removed media item")]
     Restore(IdArg),
     #[command(about = "Request permanent deletion of an eligible removed item")]
@@ -603,6 +755,28 @@ pub struct MediaListArgs {
         help = "Match this tag (repeat to require multiple tags)"
     )]
     pub tags: Vec<String>,
+    #[arg(long, conflicts_with = "tags", help = "List only items without tags")]
+    pub untagged: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct MediaThumbnailArgs {
+    pub id: String,
+    #[arg(long, value_name = "PATH", help = "File to write the WebP image to")]
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct MediaDuplicatesArgs {
+    #[arg(
+        long = "file",
+        value_name = "PATH",
+        conflicts_with_all = ["data", "data_file"],
+        help = "Local file to check (repeat for up to 40 files)"
+    )]
+    pub files: Vec<PathBuf>,
+    #[command(flatten)]
+    pub body: JsonBodyArgs,
 }
 
 #[derive(Debug, ValueEnum, Clone)]

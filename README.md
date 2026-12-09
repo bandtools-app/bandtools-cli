@@ -123,12 +123,86 @@ extension. Uploads allow up to 120 seconds by default.
 bt newsletters attachments upload --file track.bin --content-type audio/mp4
 ```
 
+Page designs and the confirmation email can be previewed before saving. Pass
+the same body as the corresponding update; the rendered HTML is returned in
+`data.html`. Newsletter content can be rendered the same way without saving or
+emailing it:
+
+```sh
+bt account pages subscribe preview --data '{"content":"<p>Join us.</p>"}'
+bt account confirmation-email preview --data '{"subject":"Please confirm"}'
+bt newsletters render-preview --data '{"subject":"Spring tour","message":"<p>Tickets on sale.</p>"}'
+```
+
+## Subscribers
+
+Search subscribers by email address, list the newsletters a subscriber has
+received, and review subscribe, unsubscribe and removal events:
+
+```sh
+bt subscribers list --search example.com
+bt subscribers deliveries sub_123 --sort sent-asc
+bt subscribers activity --action unsubscribed
+```
+
+Export confirmed subscribers as JSON or CSV. JSON is rendered like any other
+response unless `--output` is given; CSV is written to standard output as is.
+Exports are limited to three per account per hour.
+
+```sh
+bt subscribers export
+bt subscribers export --format csv --output subscribers.csv
+```
+
+## Account
+
+`bt account usage` shows the month’s newsletter count, subscriber and storage
+usage, and plan limits. `bt account share` returns the public subscribe URL and
+the embeddable form HTML.
+
+The SendTo commands manage the private address that creates newsletters from
+email. They need the `newsletter_from_email` feature and a read/write token.
+Regenerating the address stops mail to the old one from creating newsletters.
+
+```sh
+bt account send-to get
+bt account send-to update --data '{"send_to_public":true,"send_to_reply_to_enabled":false}'
+bt account send-to regenerate
+```
+
 ## Sending and Moderation
 
 `bt newsletters send` submits a newsletter for assessment. Use
 `bt newsletters get` to read `moderation_status` and `held_reason`. The
 `newsletter.sent` webhook fires on approval for an initial send.
 `bt account get` reports `sending_paused` and `sending_paused_since`.
+
+List newsletters held for review with `--status held`, and add `--open-review`
+to show only those whose review is still open. A rejected newsletter can be
+appealed, and one awaiting review can be withdrawn back to drafts. Either
+command reports a `409 conflict` when the action is not available.
+
+```sh
+bt newsletters list --status held --open-review
+bt newsletters appeal newsletter123
+bt newsletters withdraw newsletter123
+```
+
+Other listing options include `--archived` for newsletters shown in the public
+archive and `--sort updated_desc` for drafts by when they were last saved. List
+a sent newsletter’s recipients with `deliveries`, filtering by delivery status
+or searching by email address. `meta.counts` gives the count for each status.
+
+```sh
+bt newsletters list --status sent --archived --per-page 1
+bt newsletters list --status draft --sort updated_desc
+bt newsletters deliveries newsletter123 --filter permanent-fail --search example.com
+```
+
+Resend a pending collaborator invitation with
+`bt newsletters collaborators resend newsletter123 7`. Delete every unscheduled
+draft at once with `bt newsletters delete-drafts --confirm`; this is limited to
+three requests per credential per hour.
 
 API errors on stderr include the machine-readable code when available. For
 example, creating a subscriber can return `sending_paused` or
@@ -142,6 +216,7 @@ attachments. JSON enrolment reuses an existing owned attachment’s reservation.
 
 ```sh
 bt media-library list --status active --type image --sort name_asc --tag live --tag press
+bt media-library list --untagged
 bt media-library tags
 bt media-library storage
 bt media-library upload --file poster.jpg --tag press --mode batch
@@ -159,12 +234,24 @@ until its state is `ready` or `failed`. A 503 with a `Location` is printed with
 that header and any `Retry-After` value. Wait and poll the item at that location
 before resubmitting the file.
 
-`download-url` returns the original’s storage URL in `data.url`. Fetch it
-separately without the BandTools bearer token. Private storage URLs expire
-after five minutes.
+Before uploading, check whether files are already in the library. `bt`
+calculates each file’s checksum, size and content type locally and sends only
+those. Each result pairs a local file with the matching item, if any. You can
+also pass the API’s request body with `--data`.
+
+```sh
+bt media-library duplicates --file poster.jpg --file track.mp3
+```
+
+`download-url` and `preview-url` return the original’s storage URL in
+`data.url`. Fetch it separately without the BandTools bearer token. Private
+storage URLs expire after five minutes. `thumbnail` saves the item’s WebP
+thumbnail, or video poster, to a file.
 
 ```sh
 bt --json media-library download-url med_123
+bt --json media-library preview-url med_123
+bt media-library thumbnail med_123 --output thumbnail.webp
 bt media-library remove med_123
 bt media-library restore med_123
 ```
