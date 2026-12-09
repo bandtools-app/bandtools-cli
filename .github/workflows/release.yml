@@ -33,8 +33,10 @@ jobs:
           - target: x86_64-apple-darwin
             runner: macos-15-intel
             packages: ""
+          # Cross-compiled on Intel: hosted macOS arm64 runners are often
+          # unavailable, and queued jobs are cancelled before they start.
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-15-intel
             packages: ""
 
     steps:
@@ -68,6 +70,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/bt" dist/bt
+          file dist/bt
           tar -C dist -czf "bt-${{ matrix.target }}.tar.gz" bt
 
       - name: Upload build artefact
