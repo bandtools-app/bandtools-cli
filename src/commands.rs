@@ -204,6 +204,9 @@ fn subscribers(
                 Body::Empty,
             )
         }
+        SubscribersSubcommand::BulkDelete(args) => {
+            bulk_delete(client, format, "/subscribers/bulk-delete", args)
+        }
         SubscribersSubcommand::Deliveries(args) => {
             let mut query = page_query(args.page);
             query.push_opt("sort", args.sort.as_ref().map(value_enum_string));
@@ -259,6 +262,43 @@ fn subscribers(
             ),
         },
     }
+}
+
+fn bulk_delete(
+    client: &ApiClient,
+    format: OutputFormat,
+    path: &str,
+    args: BulkDeleteArgs,
+) -> Result<()> {
+    let body = json!({ "ids": bulk_ids(args)? });
+    print_response(
+        client,
+        format,
+        Method::POST,
+        path,
+        QueryParams::default(),
+        Body::Json(&body),
+    )
+}
+
+/// Combine IDs from arguments and `--ids-file`, skipping blank lines.
+fn bulk_ids(args: BulkDeleteArgs) -> Result<Vec<String>> {
+    let mut ids = args.ids;
+    if let Some(path) = args.ids_file {
+        let contents = std::fs::read_to_string(&path)
+            .with_context(|| format!("failed to read IDs from {}", path.display()))?;
+        ids.extend(
+            contents
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string),
+        );
+    }
+    if ids.is_empty() {
+        bail!("bulk-delete requires at least one ID");
+    }
+    Ok(ids)
 }
 
 fn export_subscribers(
@@ -705,6 +745,9 @@ fn newsletters(
                 QueryParams::default(),
                 Body::Json(&body),
             )
+        }
+        NewslettersSubcommand::BulkDelete(args) => {
+            bulk_delete(client, format, "/newsletters/bulk-delete", args)
         }
         NewslettersSubcommand::DeleteDrafts(args) => {
             if !args.confirm {
@@ -1284,6 +1327,34 @@ mod tests {
             wrap_body("account", json!({ "account": { "name": "Ada" } })),
             json!({ "account": { "name": "Ada" } })
         );
+    }
+
+    #[test]
+    fn bulk_ids_combine_arguments_and_file_lines() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ids.txt");
+        std::fs::write(&path, "nws_2\n\n  nws_3  \n").unwrap();
+
+        let ids = bulk_ids(BulkDeleteArgs {
+            ids: vec!["nws_1".to_string()],
+            ids_file: Some(path),
+        })
+        .unwrap();
+        assert_eq!(ids, ["nws_1", "nws_2", "nws_3"]);
+    }
+
+    #[test]
+    fn bulk_ids_reject_an_empty_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ids.txt");
+        std::fs::write(&path, "\n").unwrap();
+
+        let error = bulk_ids(BulkDeleteArgs {
+            ids: Vec::new(),
+            ids_file: Some(path),
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("at least one ID"));
     }
 
     #[test]

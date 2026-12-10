@@ -519,3 +519,66 @@ fn connection_failures_are_reported_for_downloads() {
         .failure()
         .stderr(predicate::str::contains("request failed"));
 }
+
+#[tokio::test]
+async fn bulk_delete_posts_ids_from_arguments_and_files() {
+    let server = MockServer::start().await;
+    expect_post(
+        &server,
+        "/subscribers/bulk-delete",
+        Some(json!({ "ids": ["hash_1", "hash_2"] })),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/newsletters/bulk-delete"))
+        .and(body_json(
+            json!({ "ids": ["nws_1", "nws_sent", "nws_gone"] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "removed": 1, "skipped": ["nws_sent"], "not_found": ["nws_gone"] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    bt(&server)
+        .args(["subscribers", "bulk-delete", "hash_1", "hash_2"])
+        .assert()
+        .success();
+
+    let directory = tempfile::tempdir().unwrap();
+    let ids = directory.path().join("ids.txt");
+    fs::write(&ids, "nws_sent\nnws_gone\n").unwrap();
+    bt(&server)
+        .args(["newsletters", "bulk-delete", "nws_1", "--ids-file"])
+        .arg(&ids)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""skipped":["nws_sent"]"#))
+        .stdout(predicate::str::contains(r#""not_found":["nws_gone"]"#));
+}
+
+#[tokio::test]
+async fn bulk_delete_requires_ids_and_reports_validation_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/subscribers/bulk-delete"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "error": { "code": "validation_failed", "message": "Provide between 1 and 500 ids" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    bt(&server)
+        .args(["newsletters", "bulk-delete"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("required"));
+    bt(&server)
+        .args(["subscribers", "bulk-delete", "hash_1"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("validation_failed"))
+        .stderr(predicate::str::contains("Provide between 1 and 500 ids"));
+}

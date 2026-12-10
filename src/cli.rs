@@ -150,6 +150,8 @@ pub enum SubscribersSubcommand {
     Delete(IdArg),
     #[command(name = "delete-all", about = "Delete all subscribers")]
     DeleteAll(DeleteAllSubscribersArgs),
+    #[command(name = "bulk-delete", about = "Delete chosen subscribers (up to 500)")]
+    BulkDelete(BulkDeleteArgs),
     #[command(about = "List the newsletters a subscriber has received")]
     Deliveries(SubscriberDeliveriesArgs),
     #[command(about = "List subscribe, unsubscribe and removal events")]
@@ -236,6 +238,18 @@ pub enum ExportFormat {
 pub struct SubscriberAddArgs {
     #[arg(long, help = "Email address to add")]
     pub email_address: String,
+}
+
+#[derive(Debug, Args)]
+pub struct BulkDeleteArgs {
+    #[arg(
+        value_name = "ID",
+        required_unless_present = "ids_file",
+        help = "ID to delete (repeat for up to 500)"
+    )]
+    pub ids: Vec<String>,
+    #[arg(long, value_name = "PATH", help = "Read IDs from a file, one per line")]
+    pub ids_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -558,6 +572,8 @@ pub enum NewslettersSubcommand {
     RenderPreview(JsonBodyArgs),
     #[command(name = "delete-drafts", about = "Delete all unscheduled drafts")]
     DeleteDrafts(DeleteDraftsArgs),
+    #[command(name = "bulk-delete", about = "Delete chosen drafts (up to 500)")]
+    BulkDelete(BulkDeleteArgs),
     Collaborators(CollaboratorsCommand),
     Lock(LockCommand),
     Attachments(AttachmentsCommand),

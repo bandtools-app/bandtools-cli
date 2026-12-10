@@ -232,7 +232,7 @@ fn help_lists_expanded_api_commands() {
     for (args, commands) in [
         (
             vec!["subscribers", "--help"],
-            vec!["deliveries", "activity", "export"],
+            vec!["deliveries", "activity", "export", "bulk-delete"],
         ),
         (vec!["account", "--help"], vec!["usage", "share", "send-to"]),
         (
@@ -243,6 +243,7 @@ fn help_lists_expanded_api_commands() {
                 "deliveries",
                 "render-preview",
                 "delete-drafts",
+                "bulk-delete",
             ],
         ),
         (

@@ -154,6 +154,17 @@ bt subscribers export
 bt subscribers export --format csv --output subscribers.csv
 ```
 
+Remove chosen subscribers by their IDs (each subscriber’s
+`email_address_hash`). Pass the IDs as arguments or, for longer lists, with
+`--ids-file` (one per line). Up to 500 IDs are accepted per request, and IDs
+not on the list are reported in `not_found`. Bulk deletion is limited to 30
+requests per credential per hour.
+
+```sh
+bt subscribers bulk-delete c3f9b6… a81d0e…
+bt subscribers bulk-delete --ids-file unsubscribed.txt
+```
+
 ## Account
 
 `bt account usage` shows the month’s newsletter count, subscriber and storage
@@ -203,6 +214,15 @@ Resend a pending collaborator invitation with
 `bt newsletters collaborators resend newsletter123 7`. Delete every unscheduled
 draft at once with `bt newsletters delete-drafts --confirm`; this is limited to
 three requests per credential per hour.
+
+To delete chosen drafts, pass up to 500 newsletter IDs, as arguments or with
+`--ids-file`. Scheduled and sent newsletters are never deleted: they are
+reported in `skipped`, and IDs that are not yours or no longer exist in
+`not_found`. This is limited to 30 requests per credential per hour.
+
+```sh
+bt newsletters bulk-delete newsletter123 newsletter456
+```
 
 API errors on stderr include the machine-readable code when available. For
 example, creating a subscriber can return `sending_paused` or
