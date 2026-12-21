@@ -41,7 +41,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
 
@@ -74,7 +74,7 @@ jobs:
           tar -C dist -czf "bt-${{ matrix.target }}.tar.gz" bt
 
       - name: Upload build artefact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bt-${{ matrix.target }}
           path: bt-${{ matrix.target }}.tar.gz
@@ -87,7 +87,7 @@ jobs:
 
     steps:
       - name: Download release artefacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -100,7 +100,7 @@ jobs:
           sha256sum *.tar.gz > checksums.txt
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
