@@ -107,6 +107,19 @@ the attachment upload command or a ready media item. The API accepts neutral
 `<attachment id="att_…"></attachment>` references and stores and returns
 `<h1>` headings as `<h2>`.
 
+To retry a newsletter create safely after a timeout or connection failure,
+pass `--idempotency-key` and reuse the same key and body on every attempt. The
+API returns the newsletter the first attempt created instead of creating
+another. Keys use letters, digits, hyphens and underscores (up to 255
+characters, such as a UUID) and expire after 24 hours. Reusing a key with a
+different body fails with `422 validation_failed`.
+
+```sh
+key=$(uuidgen)
+bt newsletters create --idempotency-key "$key" --data-file newsletter.json ||
+  bt newsletters create --idempotency-key "$key" --data-file newsletter.json
+```
+
 When updating a shared newsletter draft as a collaborator, include the
 `lock_version` returned by `newsletters get`. Owners may omit it:
 

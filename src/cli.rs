@@ -489,6 +489,19 @@ pub enum ThemeSort {
 }
 
 #[derive(Debug, Args)]
+pub struct NewsletterCreateArgs {
+    #[command(flatten)]
+    pub body: JsonBodyArgs,
+    #[arg(
+        long,
+        value_name = "KEY",
+        help = "Idempotency key, so that retrying with the same key and body returns the newsletter already created",
+        long_help = "Idempotency key sent as the Idempotency-Key header. Retrying with the same key and body returns the newsletter the first attempt created instead of creating another; a different body with the same key is rejected. Keys use letters, digits, hyphens and underscores, up to 255 characters, such as a UUID, and expire after 24 hours."
+    )]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Args)]
 pub struct UpdateByIdArgs {
     pub id: String,
     #[command(flatten)]
@@ -542,7 +555,7 @@ pub struct NewslettersCommand {
 #[derive(Debug, Subcommand)]
 pub enum NewslettersSubcommand {
     List(NewslettersListArgs),
-    Create(JsonBodyArgs),
+    Create(NewsletterCreateArgs),
     Get(IdArg),
     Update(UpdateByIdArgs),
     Delete(IdArg),

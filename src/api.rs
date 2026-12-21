@@ -74,8 +74,26 @@ impl ApiClient {
         query: &QueryParams,
         body: Body<'_>,
     ) -> Result<ApiResponse> {
+        self.request_with_headers(method, path, query, body, &[])
+    }
+
+    /// Send a request with extra headers, such as `Idempotency-Key`.
+    pub fn request_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        query: &QueryParams,
+        body: Body<'_>,
+        headers: &[(&str, &str)],
+    ) -> Result<ApiResponse> {
         let url = self.url(path, query)?;
         let mut request = self.authenticated_request(&self.http, method, url);
+
+        for (name, value) in headers {
+            let value = HeaderValue::from_str(value)
+                .with_context(|| format!("{name} contains characters that cannot be sent"))?;
+            request = request.header(*name, value);
+        }
 
         if let Body::Json(value) = body {
             request = request.json(value);

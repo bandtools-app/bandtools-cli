@@ -1238,3 +1238,135 @@ async fn api_token_cli_argument_takes_precedence_over_environment() {
         .success()
         .stdout(predicate::str::contains("req_precedence"));
 }
+
+#[tokio::test]
+async fn newsletters_create_sends_idempotency_key_header() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/newsletters"))
+        .and(header("authorization", "Bearer token"))
+        .and(header("idempotency-key", "tour-2027-spring"))
+        .and(body_json(json!({ "subject": "Spring tour dates" })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("idempotent-replayed", "true")
+                .set_body_json(json!({
+                    "data": { "id": "nws_1", "subject": "Spring tour dates" },
+                    "meta": { "request_id": "req_newsletter_replay" }
+                })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cmd = Command::cargo_bin("bt").unwrap();
+    cmd.args([
+        "--api-url",
+        &server.uri(),
+        "--api-token",
+        "token",
+        "--plain",
+        "newsletters",
+        "create",
+        "--idempotency-key",
+        "tour-2027-spring",
+        "--data",
+        r#"{"subject":"Spring tour dates"}"#,
+    ])
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("nws_1"))
+    .stdout(predicate::str::contains("req_newsletter_replay"));
+}
+
+#[tokio::test]
+async fn newsletters_create_omits_idempotency_key_header_by_default() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/newsletters"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "data": { "id": "nws_1", "subject": "Spring tour dates" },
+            "meta": { "request_id": "req_newsletter_create" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cmd = Command::cargo_bin("bt").unwrap();
+    cmd.args([
+        "--api-url",
+        &server.uri(),
+        "--api-token",
+        "token",
+        "--plain",
+        "newsletters",
+        "create",
+        "--data",
+        r#"{"subject":"Spring tour dates"}"#,
+    ])
+    .assert()
+    .success();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].headers.contains_key("idempotency-key"));
+}
+
+#[tokio::test]
+async fn newsletters_create_reports_a_reused_idempotency_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/newsletters"))
+        .and(header("idempotency-key", "tour-2027-spring"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "error": {
+                "code": "validation_failed",
+                "message": "This Idempotency-Key was already used to create a newsletter with a different request body",
+                "details": [{ "field": "Idempotency-Key", "code": "key_reused" }]
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cmd = Command::cargo_bin("bt").unwrap();
+    cmd.args([
+        "--api-url",
+        &server.uri(),
+        "--api-token",
+        "token",
+        "newsletters",
+        "create",
+        "--idempotency-key",
+        "tour-2027-spring",
+        "--data",
+        r#"{"subject":"Different"}"#,
+    ])
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("422"))
+    .stderr(predicate::str::contains("validation_failed"))
+    .stderr(predicate::str::contains("already used"));
+}
+
+#[test]
+fn newsletters_create_rejects_an_idempotency_key_that_cannot_be_sent() {
+    let mut cmd = Command::cargo_bin("bt").unwrap();
+    cmd.args([
+        "--api-url",
+        "http://127.0.0.1:9",
+        "--api-token",
+        "token",
+        "newsletters",
+        "create",
+        "--idempotency-key",
+        "bad\nkey",
+        "--data",
+        r#"{"subject":"Spring tour dates"}"#,
+    ])
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains(
+        "Idempotency-Key contains characters",
+    ));
+}

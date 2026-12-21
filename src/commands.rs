@@ -634,15 +634,21 @@ fn newsletters(
             )
         }
         NewslettersSubcommand::Create(args) => {
-            let body = json_from_data(args.data, args.data_file)?;
-            print_response(
-                client,
-                format,
+            let body = json_from_data(args.body.data, args.body.data_file)?;
+            let headers: Vec<(&str, &str)> = args
+                .idempotency_key
+                .as_deref()
+                .map(|key| ("Idempotency-Key", key))
+                .into_iter()
+                .collect();
+            let response = client.request_with_headers(
                 Method::POST,
                 "/newsletters",
-                QueryParams::default(),
+                &QueryParams::default(),
                 Body::Json(&body),
-            )
+                &headers,
+            )?;
+            print_value(format, &response_json(response))
         }
         NewslettersSubcommand::Get(args) => get_by_id(client, format, "/newsletters", &args.id),
         NewslettersSubcommand::Update(args) => {

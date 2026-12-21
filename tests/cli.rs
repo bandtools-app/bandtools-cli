@@ -273,3 +273,13 @@ fn help_lists_expanded_api_commands() {
         }
     }
 }
+
+#[test]
+fn newsletters_create_help_describes_idempotency_key() {
+    let mut cmd = Command::cargo_bin("bt").unwrap();
+    cmd.args(["newsletters", "create", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--idempotency-key <KEY>"))
+        .stdout(predicate::str::contains("expire after 24 hours"));
+}
