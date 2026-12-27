@@ -268,7 +268,9 @@ pub struct ImportsCommand {
 pub enum ImportsSubcommand {
     #[command(about = "Import subscribers from CSV or JSON")]
     Create(SubscriberImportArgs),
-    #[command(about = "Get subscriber import status")]
+    #[command(
+        about = "Get subscriber import status, including rows left out at the subscriber limit"
+    )]
     Status(IdArg),
 }
 
@@ -558,6 +560,7 @@ pub enum NewslettersSubcommand {
     Create(NewsletterCreateArgs),
     Get(IdArg),
     Update(UpdateByIdArgs),
+    #[command(about = "Delete a draft, unless someone else is editing it")]
     Delete(IdArg),
     Archive(IdArg),
     Unarchive(IdArg),
@@ -583,9 +586,15 @@ pub enum NewslettersSubcommand {
         about = "Render unsaved subject and message HTML without saving"
     )]
     RenderPreview(JsonBodyArgs),
-    #[command(name = "delete-drafts", about = "Delete all unscheduled drafts")]
+    #[command(
+        name = "delete-drafts",
+        about = "Delete all unscheduled drafts except those someone else is editing"
+    )]
     DeleteDrafts(DeleteDraftsArgs),
-    #[command(name = "bulk-delete", about = "Delete chosen drafts (up to 500)")]
+    #[command(
+        name = "bulk-delete",
+        about = "Delete chosen drafts (up to 500) except those someone else is editing"
+    )]
     BulkDelete(BulkDeleteArgs),
     Collaborators(CollaboratorsCommand),
     Lock(LockCommand),

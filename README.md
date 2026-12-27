@@ -158,6 +158,15 @@ bt subscribers deliveries sub_123 --sort sent-asc
 bt subscribers activity --action unsubscribed
 ```
 
+Check an import with `bt subscribers imports status`. Once it has completed,
+`left_out_rows_count` gives the number of rows left unprocessed because the list
+reached its subscriber limit. These are separate from `skipped_count`, which
+counts addresses such as duplicates.
+
+```sh
+bt subscribers imports status import123
+```
+
 Export confirmed subscribers as JSON or CSV. JSON is rendered like any other
 response unless `--output` is given; CSV is written to standard output as is.
 Exports are limited to three per account per hour.
@@ -224,17 +233,30 @@ bt newsletters deliveries newsletter123 --filter permanent-fail --search example
 ```
 
 Resend a pending collaborator invitation with
-`bt newsletters collaborators resend newsletter123 7`. Delete every unscheduled
-draft at once with `bt newsletters delete-drafts --confirm`; this is limited to
-three requests per credential per hour.
+`bt newsletters collaborators resend newsletter123 7`.
+
+Deleting drafts keeps any that someone else is editing; your own editing lock
+does not prevent deletion. `bt newsletters delete` reports `409 locked` for such
+a draft. Delete every unscheduled draft at once with
+`bt newsletters delete-drafts --confirm`, which lists the `id` and `subject` of
+each draft it kept in `locked`. This is limited to three requests per credential
+per hour.
 
 To delete chosen drafts, pass up to 500 newsletter IDs, as arguments or with
-`--ids-file`. Scheduled and sent newsletters are never deleted: they are
-reported in `skipped`, and IDs that are not yours or no longer exist in
-`not_found`. This is limited to 30 requests per credential per hour.
+`--ids-file`. Scheduled and sent newsletters and drafts someone else is editing
+are kept and reported in `skipped`; the drafts being edited are also listed in
+`locked`. IDs that are not yours or no longer exist are reported in `not_found`.
+This is limited to 30 requests per credential per hour.
 
 ```sh
 bt newsletters bulk-delete newsletter123 newsletter456
+```
+
+The default and `--plain` views show only how many items each list contains. Add
+`--json` to see which drafts were kept:
+
+```sh
+bt --json newsletters delete-drafts --confirm
 ```
 
 API errors on stderr include the machine-readable code when available. For

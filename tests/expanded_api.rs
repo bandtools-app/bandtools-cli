@@ -582,3 +582,85 @@ async fn bulk_delete_requires_ids_and_reports_validation_errors() {
         .stderr(predicate::str::contains("validation_failed"))
         .stderr(predicate::str::contains("Provide between 1 and 500 ids"));
 }
+
+#[tokio::test]
+async fn draft_deletion_reports_drafts_someone_else_is_editing() {
+    let server = MockServer::start().await;
+    let locked = json!([{ "id": "nws_locked", "subject": "Tour diary" }]);
+    Mock::given(method("DELETE"))
+        .and(path("/newsletters"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "removed": 2, "locked": locked }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/newsletters/bulk-delete"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "removed": 1, "skipped": ["nws_locked"], "locked": locked, "not_found": [] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let expected = r#""locked":[{"id":"nws_locked","subject":"Tour diary"}]"#;
+    bt(&server)
+        .args(["newsletters", "delete-drafts", "--confirm"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(expected));
+    bt(&server)
+        .args(["newsletters", "bulk-delete", "nws_1", "nws_locked"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(expected));
+}
+
+#[tokio::test]
+async fn deleting_a_draft_someone_else_is_editing_reports_the_lock() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/newsletters/nws_locked"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": {
+                "code": "locked",
+                "message": "Someone else is editing this draft. It has been kept."
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    bt(&server)
+        .args(["newsletters", "delete", "nws_locked"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("409"))
+        .stderr(predicate::str::contains("(locked)"))
+        .stderr(predicate::str::contains("Someone else is editing"));
+}
+
+#[tokio::test]
+async fn import_status_reports_rows_left_out_at_the_subscriber_limit() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/subscribers/imports/imp_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "id": "imp_1",
+                "status": "completed",
+                "skipped_count": 1,
+                "left_out_rows_count": 12
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    bt(&server)
+        .args(["subscribers", "imports", "status", "imp_1"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""left_out_rows_count":12"#));
+}
