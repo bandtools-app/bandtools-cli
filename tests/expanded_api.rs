@@ -177,6 +177,34 @@ async fn subscriber_export_rate_limits_report_retry_after() {
 }
 
 #[tokio::test]
+async fn adding_a_subscriber_at_the_confirmation_limit_reports_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/subscribers"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "3600")
+                .set_body_json(json!({
+                    "error": {
+                        "code": "confirmation_limit_reached",
+                        "message": "Confirmation email limit reached for this address.",
+                        "details": []
+                    }
+                })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    bt(&server)
+        .args(["subscribers", "add", "--email-address", "fan@example.com"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("confirmation_limit_reached"))
+        .stderr(predicate::str::contains("Retry-After: 3600"));
+}
+
+#[tokio::test]
 async fn account_usage_share_and_send_to_use_documented_routes() {
     let server = MockServer::start().await;
     expect_get(&server, "/account/usage", "").await;
