@@ -262,6 +262,13 @@ bt --json newsletters delete-drafts --confirm
 API errors on stderr include the machine-readable code when available. For
 example, creating a subscriber can return `sending_paused` or
 `confirmation_limit_reached` when a confirmation email is required.
+Confirmation emails are queued, so they may take a while to arrive.
+
+Each account can request five confirmation emails an hour, and ten in 24 hours,
+for the same address. Web additions, API requests and imports all count. New
+accounts also have a daily allowance. At either limit the subscriber isn't
+added. Wait for the number of seconds shown as `Retry-After`
+before trying again.
 
 ## Media Library
 
