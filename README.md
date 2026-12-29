@@ -10,13 +10,13 @@ The command layout is organised into resource groups and commands:
 bt subscribers list
 bt subscribers add --email-address fan@example.com
 bt newsletters list --status draft
-bt newsletters duplicate newsletter123
-bt newsletters send-to-new-subscribers newsletter123
+bt newsletters duplicate NL_7f476d6ca03e42afb91b7e6cca82a04a
+bt newsletters send-to-new-subscribers NL_7f476d6ca03e42afb91b7e6cca82a04a
 bt newsletters attachments upload --file poster.jpg
-bt newsletters archive newsletter123
-bt newsletters unarchive newsletter123
-bt newsletters pin newsletter123
-bt newsletters unpin newsletter123
+bt newsletters archive NL_7f476d6ca03e42afb91b7e6cca82a04a
+bt newsletters unarchive NL_7f476d6ca03e42afb91b7e6cca82a04a
+bt newsletters pin NL_7f476d6ca03e42afb91b7e6cca82a04a
+bt newsletters unpin NL_7f476d6ca03e42afb91b7e6cca82a04a
 bt media-library list --type image --tag press
 bt media-library storage
 bt webhooks list
@@ -120,11 +120,16 @@ bt newsletters create --idempotency-key "$key" --data-file newsletter.json ||
   bt newsletters create --idempotency-key "$key" --data-file newsletter.json
 ```
 
+Newsletter commands take the newsletter’s permanent ID, such as
+`NL_7f476d6ca03e42afb91b7e6cca82a04a`. Copy it exactly as `bt` shows it, including
+its upper and lower case letters. It stays the same when the subject changes.
+Duplicating a newsletter creates a new ID.
+
 When updating a shared newsletter draft as a collaborator, include the
 `lock_version` returned by `newsletters get`. Owners may omit it:
 
 ```sh
-bt newsletters update newsletter123 --data '{"subject":"Updated","lock_version":7}'
+bt newsletters update NL_7f476d6ca03e42afb91b7e6cca82a04a --data '{"subject":"Updated","lock_version":7}'
 ```
 
 Newsletter attachments support PDF, JPEG, PNG, GIF, WebP, MP3, MP4, and MPEG
@@ -205,6 +210,11 @@ bt account send-to regenerate
 
 ## Sending and Moderation
 
+`bt newsletters list` and `bt shared-newsletters list` always show newsletter
+IDs in full, leaving out other columns if the terminal is too narrow. Add
+`--json` to see every field, including `lock`, which gives the current editor
+and when their lock expires, or null if nobody is editing.
+
 `bt newsletters send` submits a newsletter for assessment. Use
 `bt newsletters get` to read `moderation_status` and `held_reason`. The
 `newsletter.sent` webhook fires on approval for an initial send.
@@ -217,8 +227,8 @@ command reports a `409 conflict` when the action is not available.
 
 ```sh
 bt newsletters list --status held --open-review
-bt newsletters appeal newsletter123
-bt newsletters withdraw newsletter123
+bt newsletters appeal NL_7f476d6ca03e42afb91b7e6cca82a04a
+bt newsletters withdraw NL_7f476d6ca03e42afb91b7e6cca82a04a
 ```
 
 Other listing options include `--archived` for newsletters shown in the public
@@ -229,11 +239,11 @@ or searching by email address. `meta.counts` gives the count for each status.
 ```sh
 bt newsletters list --status sent --archived --per-page 1
 bt newsletters list --status draft --sort updated_desc
-bt newsletters deliveries newsletter123 --filter permanent-fail --search example.com
+bt newsletters deliveries NL_7f476d6ca03e42afb91b7e6cca82a04a --filter permanent-fail --search example.com
 ```
 
 Resend a pending collaborator invitation with
-`bt newsletters collaborators resend newsletter123 7`.
+`bt newsletters collaborators resend NL_7f476d6ca03e42afb91b7e6cca82a04a 7`.
 
 Deleting drafts keeps any that someone else is editing; your own editing lock
 does not prevent deletion. `bt newsletters delete` reports `409 locked` for such
@@ -249,7 +259,8 @@ are kept and reported in `skipped`; the drafts being edited are also listed in
 This is limited to 30 requests per credential per hour.
 
 ```sh
-bt newsletters bulk-delete newsletter123 newsletter456
+bt newsletters bulk-delete NL_7f476d6ca03e42afb91b7e6cca82a04a \
+  NL_0c5d9e3b7a1f4826b0e4d8c26f91a35e
 ```
 
 The default and `--plain` views show only how many items each list contains. Add

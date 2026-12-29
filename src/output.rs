@@ -49,14 +49,20 @@ fn render_tui(value: &Value, width: u16, colour: bool) -> Result<String> {
     let table_width = width - 4;
     let array_widths = match &model {
         ResponseModel::Array { columns, rows, .. } => {
-            if let Some(filename_index) = media_filename_index(columns) {
-                let id_width = observed_column_width(&columns[0], rows, 0);
+            if let Some((id_index, label_index)) = key_column_indices(columns) {
+                let id_width = observed_column_width(&columns[id_index], rows, id_index);
                 let minimum_width =
-                    id_width + usize::from(TABLE_COLUMN_SPACING) + columns[filename_index].len();
+                    id_width + usize::from(TABLE_COLUMN_SPACING) + columns[label_index].len();
                 if minimum_width > usize::from(table_width) {
                     return Ok(model.render_plain());
                 }
-                media_column_widths(columns, rows, table_width, id_width as u16, filename_index)
+                key_column_widths(
+                    columns,
+                    rows,
+                    table_width,
+                    (id_index, id_width as u16),
+                    label_index,
+                )
             } else {
                 array_column_widths(columns, rows, width - 2)
             }
@@ -610,32 +616,36 @@ fn stdout_supports_colour() -> bool {
     std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
 }
 
-fn media_filename_index(columns: &[String]) -> Option<usize> {
-    columns.first().filter(|column| column.as_str() == "id")?;
-    columns.iter().position(|column| column == "filename")
+/// Find the ID and label columns of media and newsletter lists. Their IDs are passed to other
+/// commands, so they must be shown in full.
+fn key_column_indices(columns: &[String]) -> Option<(usize, usize)> {
+    let position = |name: &str| columns.iter().position(|column| column == name);
+    let label_index = position("filename").or_else(|| position("subject"))?;
+    let id_index = position("id").or_else(|| position("newsletter_id"))?;
+    Some((id_index, label_index))
 }
 
-fn media_column_widths(
+fn key_column_widths(
     columns: &[String],
     rows: &[Vec<String>],
     table_width: u16,
-    id_width: u16,
-    filename_index: usize,
+    (id_index, id_width): (usize, u16),
+    label_index: usize,
 ) -> Vec<u16> {
     let mut widths = vec![0; columns.len()];
-    widths[0] = id_width;
+    widths[id_index] = id_width;
     let mut remaining = table_width - id_width;
 
     // Allocate space in priority order, then render the columns in their original order.
-    let indices = std::iter::once(filename_index)
-        .chain((1..columns.len()).filter(|&index| index != filename_index));
+    let indices = std::iter::once(label_index)
+        .chain((0..columns.len()).filter(|&index| index != id_index && index != label_index));
     for index in indices {
         let column = &columns[index];
         let available = remaining.saturating_sub(TABLE_COLUMN_SPACING);
         if usize::from(available) < Span::raw(column.as_str()).width() {
             continue;
         }
-        let width = if index == filename_index {
+        let width = if index == label_index {
             observed_column_width(column, rows, index).min(usize::from(available)) as u16
         } else {
             desired_column_width(column, rows, index).min(available)
@@ -925,6 +935,53 @@ mod tests {
     }
 
     #[test]
+    fn newsletter_tables_show_permanent_ids_in_full() {
+        let id = "NL_7f476d6ca03e42afb91b7e6cca82a04a";
+        let value = json!({"data": [{
+            "id": id,
+            "subject": "Tour announcement for the spring dates in Europe",
+            "status": "draft",
+            "created_at": "2026-12-29T09:00:00Z",
+            "updated_at": "2026-12-29T10:00:00Z",
+            "lock_version": 3,
+            "lock": null
+        }]});
+
+        for width in [60, 80, 100, 140] {
+            let rendered = render_tui(&value, width, false).unwrap();
+
+            assert!(rendered.contains(id), "ID cut off at width {width}");
+            assert!(rendered.contains("Tour ann"));
+            assert!(
+                rendered
+                    .lines()
+                    .all(|line| Span::raw(line).width() <= usize::from(width))
+            );
+        }
+        assert_eq!(
+            render_tui(&value, 40, false).unwrap(),
+            render_plain(&value).unwrap()
+        );
+    }
+
+    #[test]
+    fn subscriber_deliveries_show_newsletter_ids_in_full() {
+        let id = "NL_7f476d6ca03e42afb91b7e6cca82a04a";
+        let value = json!({"data": [{
+            "newsletter_id": id,
+            "subject": "Tour announcement",
+            "sent_at": "2026-12-01T10:00:00Z",
+            "delivered_at": "2026-12-01T10:01:00Z",
+            "status": "delivered"
+        }]});
+
+        let rendered = render_tui(&value, 80, false).unwrap();
+
+        assert!(rendered.contains(id));
+        assert!(rendered.contains("Tour announcement"));
+    }
+
+    #[test]
     fn tui_output_respects_narrow_terminal_width() {
         let value = json!({
             "data": {
@@ -1003,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn array_widths_prioritise_newsletter_id_and_subject() {
+    fn array_widths_prioritise_id_and_subject() {
         let columns = vec![
             "id".to_string(),
             "subject".to_string(),
