@@ -1,0 +1,20 @@
+# Keeps the commit SHAs that pin GitHub Actions, and their version comments, up
+# to date.
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/London"
+    # Wait a week, so that a compromised release is likely to be found first.
+    cooldown:
+      default-days: 7
+    # Raise one pull request for all the updates.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
