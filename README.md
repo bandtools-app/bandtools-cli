@@ -194,6 +194,15 @@ bt subscribers bulk-delete --ids-file unsubscribed.txt
 
 ## Account
 
+To recognise an account, store the permanent `account_id` shown by
+`bt account get`, such as `acct_3f9c1b7e2a5d4c8096e1f0a7b2d43c58`. It never changes
+and is never given to another account. Don’t use `id` for this: it is the same
+as `username`, which can change and then be taken by another account.
+
+```sh
+bt --json account get | jq -r .data.account_id
+```
+
 `bt account usage` shows the month’s newsletter count, subscriber and storage
 usage, and plan limits. `bt account share` returns the public subscribe URL and
 the embeddable form HTML.
@@ -280,6 +289,12 @@ for the same address. Web additions, API requests and imports all count. New
 accounts also have a daily allowance. At either limit the subscriber isn't
 added. Wait for the number of seconds shown as `Retry-After`
 before trying again.
+
+For `rate_limited` errors, `Retry-After` is the shortest time to wait. Most
+limits last an hour, so wait longer after each further 429. Stop using a token
+as soon as it returns a 401. After 600 failed authentications in an hour, the
+API refuses requests from your IP address with a 429 for up to an hour, even
+those with a valid token.
 
 ## Media Library
 

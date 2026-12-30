@@ -45,6 +45,9 @@ pub fn print_value(format: OutputFormat, value: &Value) -> Result<()> {
 fn render_tui(value: &Value, width: u16, colour: bool) -> Result<String> {
     let model = ResponseModel::from_value(value)?;
     let width = width.clamp(40, 140);
+    if model.has_id_wider_than(object_column_widths(width - 2).1) {
+        return Ok(model.render_plain());
+    }
     // The layout has a one-cell margin and the table has a one-cell border on each side.
     let table_width = width - 4;
     let array_widths = match &model {
@@ -260,6 +263,15 @@ impl ResponseModel {
         }
     }
 
+    /// Whether an object has an ID that its table would cut short. IDs are copied into scripts and
+    /// other commands, so they must be shown in full.
+    fn has_id_wider_than(&self, width: u16) -> bool {
+        matches!(self, Self::Object { rows, .. } if rows.iter().any(|(key, value)| {
+            (key == "id" || key.ends_with("_id"))
+                && Span::raw(value.as_str()).width() > usize::from(width)
+        }))
+    }
+
     fn content_line_count(&self) -> usize {
         match self {
             Self::Array { rows, .. } => rows.len().saturating_add(3),
@@ -346,7 +358,11 @@ impl ResponseModel {
                         Cell::from(value.clone()).style(Style::default().fg(Color::LightGreen)),
                     ])
                 });
-                let widths = object_table_widths(area.width);
+                let (key_width, value_width) = object_column_widths(area.width);
+                let widths = [
+                    Constraint::Length(key_width),
+                    Constraint::Length(value_width),
+                ];
                 let table = Table::new(rows)
                     .block(
                         Block::default()
@@ -733,15 +749,12 @@ fn column_min_width(column: &str) -> u16 {
     }
 }
 
-fn object_table_widths(area_width: u16) -> [Constraint; 2] {
+fn object_column_widths(area_width: u16) -> (u16, u16) {
     let usable = area_width.saturating_sub(4);
     let key_width = usable.saturating_mul(35).saturating_div(100).clamp(12, 28);
     let value_width = usable.saturating_sub(key_width).max(10);
 
-    [
-        Constraint::Length(key_width),
-        Constraint::Length(value_width),
-    ]
+    (key_width, value_width)
 }
 
 fn truncate(value: &str, max_width: usize) -> String {
@@ -979,6 +992,28 @@ mod tests {
 
         assert!(rendered.contains(id));
         assert!(rendered.contains("Tour announcement"));
+    }
+
+    #[test]
+    fn account_ids_are_shown_in_full() {
+        let id = "acct_3f9c1b7e2a5d4c8096e1f0a7b2d43c58";
+        let value = json!({"data": {
+            "id": "testusertwo",
+            "account_id": id,
+            "name": "Test User Two",
+            "username": "testusertwo"
+        }});
+
+        for width in 40..=140 {
+            let rendered = render_tui(&value, width, false).unwrap();
+
+            assert!(rendered.contains(id), "ID cut off at width {width}");
+        }
+        assert_eq!(
+            render_tui(&value, 60, false).unwrap(),
+            render_plain(&value).unwrap()
+        );
+        assert!(render_tui(&value, 80, false).unwrap().contains('┌'));
     }
 
     #[test]
